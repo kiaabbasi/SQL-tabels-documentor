@@ -37,6 +37,7 @@ class AppRoutesTests(unittest.TestCase):
                 "/api/v1/tables/{table_name}/field-data-mappings/",
                 "/api/v1/tables/{table_name}/relations/",
                 "/api/v1/tables/{table_name}/fields/",
+                "/api/v1/tables/{table_name}/fields/{field_name}/",
                 "/api/v1/tables/{table_name}/info/",
             },
         )

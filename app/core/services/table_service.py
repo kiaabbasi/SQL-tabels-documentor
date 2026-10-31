@@ -6,6 +6,7 @@ from app.db.repositories.description_repository import (
 )
 from app.db.repositories.table_repository import (
     fetch_field_data_mappings,
+    fetch_table_field,
     fetch_table_fields,
     fetch_table_information,
     fetch_table_pages_relations,
@@ -47,6 +48,10 @@ def get_table_relations_service(
 
 def get_table_fields_service(name: str) -> list[dict]:
     return fetch_table_fields(name)
+
+
+def get_table_field_service(name: str, field_name: str) -> dict | None:
+    return fetch_table_field(name, field_name)
 
 
 def get_table_information_service(name: str) -> dict | None:

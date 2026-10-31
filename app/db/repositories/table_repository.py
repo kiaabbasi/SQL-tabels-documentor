@@ -82,6 +82,19 @@ def fetch_table_fields(table_name: str) -> list[dict]:
 
 
 
+def fetch_table_field(table_name: str, field_name: str) -> dict | None:
+    """Fetch one MIS_TableFields row of a table (None when it does not exist)."""
+    query = f"""
+    SELECT * FROM `{settings.MARIADB_DATABASE}`.`MIS_TableFields`
+    WHERE TableName = ? AND FieldName = ?
+    """
+
+    rows = fetch_rows(query, (table_name, field_name))
+
+    return rows[0] if rows else None
+
+
+
 def fetch_field_data_mappings(table_name: str) -> list[dict]:
     """Fetch every FieldDataMappings row of a table from MariaDB."""
     query = f"""

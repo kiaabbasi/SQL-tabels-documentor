@@ -134,6 +134,54 @@ class TablesEndpointTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"table": "Projects", "fields": []})
 
+    def test_table_field(self):
+        row = {"id": 3, "TableName": "Projects", "FieldName": "Code"}
+
+        with patch.object(
+            table_service, "get_table_field_service", return_value=row
+        ) as service:
+            response = self.client.get("/api/v1/tables/Projects/fields/Code/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(), {"table": "Projects", "field": row}
+        )
+        service.assert_called_once_with("Projects", "Code")
+
+    def test_table_field_name_is_url_decoded(self):
+        row = {"id": 9, "TableName": "Projects", "FieldName": "First Name"}
+
+        with patch.object(
+            table_service, "get_table_field_service", return_value=row
+        ) as service:
+            response = self.client.get("/api/v1/tables/Projects/fields/First%20Name/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"table": "Projects", "field": row})
+        service.assert_called_once_with("Projects", "First Name")
+
+    def test_table_field_404(self):
+        with patch.object(
+            table_service, "get_table_field_service", return_value=None
+        ):
+            response = self.client.get("/api/v1/tables/Projects/fields/Nope/")
+
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(
+            response.json(),
+            {"detail": "Field 'Nope' of table 'Projects' does not exist."},
+        )
+
+    def test_table_fields_list_is_not_shadowed_by_field_route(self):
+        with patch.object(
+            table_service, "get_table_fields_service", return_value=[{"id": 1}]
+        ) as service:
+            response = self.client.get("/api/v1/tables/Projects/fields/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"table": "Projects", "fields": [{"id": 1}]})
+        service.assert_called_once_with("Projects")
+
     def test_table_information(self):
         row = {"id": 12, "name": "Projects"}
 
@@ -178,6 +226,21 @@ class TableServiceTests(unittest.TestCase):
             table_service, "fetch_table_pages_relations", return_value=None
         ):
             self.assertIsNone(table_service.get_table_relations_service("Missing"))
+
+    def test_table_field_service_is_a_passthrough(self):
+        field = {"id": 3, "TableName": "Projects", "FieldName": "Code"}
+
+        with patch.object(
+            table_service, "fetch_table_field", return_value=field
+        ) as fetch_table_field:
+            result = table_service.get_table_field_service("Projects", "Code")
+
+        self.assertEqual(result, field)
+        fetch_table_field.assert_called_once_with("Projects", "Code")
+
+    def test_table_field_service_returns_none_when_missing(self):
+        with patch.object(table_service, "fetch_table_field", return_value=None):
+            self.assertIsNone(table_service.get_table_field_service("T", "Nope"))
 
 
 class DescriptionRepositoryTests(unittest.TestCase):
@@ -240,6 +303,26 @@ class TableRepositoryTests(unittest.TestCase):
         self.assertIn(f"`{settings.MARIADB_DATABASE}`.`MIS_TableFields`", flat)
         self.assertIn("WHERE TableName = ?", flat)
         self.assertEqual(params, ("Projects",))
+
+    def test_fetch_table_field_is_parameterized_and_returns_one_row(self):
+        rows = [
+            {"id": 3, "TableName": "Projects", "FieldName": "Code"},
+            {"id": 4, "TableName": "Projects", "FieldName": "Code"},
+        ]
+
+        with patch.object(table_repository, "fetch_rows", return_value=rows) as fetch_rows:
+            field = table_repository.fetch_table_field("Projects", "Code")
+
+        query, params = fetch_rows.call_args.args
+        flat = " ".join(query.split())
+        self.assertIn(f"`{settings.MARIADB_DATABASE}`.`MIS_TableFields`", flat)
+        self.assertIn("WHERE TableName = ? AND FieldName = ?", flat)
+        self.assertEqual(params, ("Projects", "Code"))
+        self.assertEqual(field, rows[0])
+
+    def test_fetch_table_field_returns_none_when_missing(self):
+        with patch.object(table_repository, "fetch_rows", return_value=[]):
+            self.assertIsNone(table_repository.fetch_table_field("Projects", "Nope"))
 
     def test_fetch_field_data_mappings_is_parameterized(self):
         with patch.object(table_repository, "fetch_rows", return_value=[]) as fetch_rows:

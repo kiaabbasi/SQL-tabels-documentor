@@ -79,6 +79,20 @@ async def get_table_fields(table_name: str):
     }
 
 
+@router.get("/{table_name}/fields/{field_name}/")
+async def get_table_field(table_name: str, field_name: str):
+    field = table_service.get_table_field_service(table_name, field_name)
+    if field is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Field '{field_name}' of table '{table_name}' does not exist.",
+        )
+    return {
+        "table": table_name,
+        "field": field,
+    }
+
+
 @router.get("/{table_name}/info/")
 async def get_table_information(table_name: str):
     information = table_service.get_table_information_service(table_name)

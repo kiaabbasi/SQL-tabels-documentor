@@ -16,6 +16,7 @@ Data stores: **Neo4j** for the table list and page relations, **MariaDB**
 | `GET` | `/api/v1/tables/{table_name}/field-data-mappings/` | MariaDB | `200` mapping list | — |
 | `GET` | `/api/v1/tables/{table_name}/relations/` | Neo4j | `200` read/write/other pages | `404` table node missing |
 | `GET` | `/api/v1/tables/{table_name}/fields/` | MariaDB | `200` field list | — |
+| `GET` | `/api/v1/tables/{table_name}/fields/{field_name}/` | MariaDB | `200` one field | `404` field row missing |
 | `GET` | `/api/v1/tables/{table_name}/info/` | MariaDB | `200` table row | `404` table row missing |
 
 Pagination applies to the first four routes: `?page=N` (default `1`, must be
@@ -240,6 +241,50 @@ Every `MIS_TableFields` row of a table.
 
 Never `404`: an unknown table yields `"fields": []`. `SELECT *` is used, so
 column names come from the database schema.
+
+---
+
+## `GET /api/v1/tables/{table_name}/fields/{field_name}/`
+
+One `MIS_TableFields` row: the definition of a single field of a table.
+
+### Path parameters
+
+| Name | Type | Description |
+| --- | --- | --- |
+| `table_name` | string | Value of `MIS_TableFields.TableName` |
+| `field_name` | string | Value of `MIS_TableFields.FieldName` (URL-encode spaces/`%`) |
+
+### Response `200`
+
+The row keeps the same `table` + `field` wrapper as the field list route, in
+singular form:
+
+```json
+{
+  "table": "Projects",
+  "field": { "id": 3, "TableName": "Projects", "FieldName": "Code" }
+}
+```
+
+### Response `404`
+
+```json
+{ "detail": "Field 'Code' of table 'Projects' does not exist." }
+```
+
+### Implementation
+
+`tables.get_table_field` → `table_service.get_table_field_service` →
+`table_repository.fetch_table_field`, a parameterized `SELECT *`:
+
+```sql
+SELECT * FROM `<MARIADB_DATABASE>`.`MIS_TableFields`
+WHERE TableName = ? AND FieldName = ?
+```
+
+The first matching row is returned (the table/field pair is expected to be
+unique); an empty result becomes `None` → `404`.
 
 ---
 

@@ -126,6 +126,20 @@ class PageDetailEndpointTests(_RepoTestCase):
         # One SQL query for the whole match set, duplicate names collapsed.
         fetch_content.assert_called_once_with(["Index.php"])
 
+    def test_page_name_is_url_decoded(self):
+        page = {"name": "Project Report.php", "path": "/reports/Project Report.php"}
+
+        with patch.object(
+            page_repository, "fetch_pages_by_name", return_value=[page]
+        ) as fetch_by_name, patch.object(
+            page_repository, "fetch_pages_content", return_value=[]
+        ):
+            response = self.client.get("/api/v1/pages/Project%20Report.php")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), [{"page": page, "content": []}])
+        fetch_by_name.assert_called_once_with("Project Report.php")
+
     def test_unknown_page_is_404(self):
         with patch.object(page_repository, "fetch_pages_by_name", return_value=[]):
             response = self.client.get("/api/v1/pages/Missing.php")
@@ -158,8 +172,13 @@ class PageServiceTests(unittest.TestCase):
         self.assertEqual(page_service._normalize_path(""), "")
 
     def test_get_pages_by_name_returns_empty_when_page_missing(self):
-        with patch.object(page_repository, "fetch_pages_by_name", return_value=[]):
+        with patch.object(
+            page_repository, "fetch_pages_by_name", return_value=[]
+        ), patch.object(page_repository, "fetch_pages_content") as fetch_content:
             self.assertEqual(page_service.get_pages_by_name("nope"), [])
+
+        # No node matched, so there is nothing to look up in MariaDB.
+        fetch_content.assert_not_called()
 
     def test_get_pages_by_name_filters_content_per_node(self):
         pages = [
@@ -246,6 +265,24 @@ class PageRepositoryTests(unittest.TestCase):
                 {"name": "Index.php", "path": "/b/Index.php"},
             ],
         )
+
+    def test_pages_by_name_returns_empty_list_when_nothing_matches(self):
+        class FakeSession:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def run(self, query, **kwargs):
+                return []
+
+        class FakeDriver:
+            def session(self):
+                return FakeSession()
+
+        with patch.object(page_repository, "get_driver", return_value=FakeDriver()):
+            self.assertEqual(page_repository.fetch_pages_by_name("Missing.php"), [])
 
     def test_pages_content_batches_names(self):
         with patch.object(page_repository, "fetch_rows", return_value=[]) as fetch_rows:
