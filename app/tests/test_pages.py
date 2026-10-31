@@ -95,27 +95,39 @@ class PagesListEndpointTests(_RepoTestCase):
 class PageDetailEndpointTests(_RepoTestCase):
     """GET /api/v1/pages/{page_name}"""
 
-    def test_returns_page_with_content(self):
-        page = {"name": "ConnectionTest.php", "path": "/library/ConnectionTest.php"}
-        rows = [{"Id": 1, "name": "ConnectionTest.php", "path": "library/ConnectionTest.php"}]
+    def test_returns_every_page_with_that_name(self):
+        pages = [
+            {"name": "Index.php", "path": "/a/Index.php"},
+            {"name": "Index.php", "path": "/b/Index.php"},
+        ]
+        rows = [
+            {"Id": 1, "name": "Index.php", "path": "a/Index.php"},
+            {"Id": 2, "name": "Index.php", "path": "b/Index.php"},
+        ]
 
         with patch.object(
-            page_repository, "fetch_page", return_value=page
-        ) as fetch_page, patch.object(
-            page_repository, "fetch_page_content", return_value=rows
+            page_repository, "fetch_pages_by_name", return_value=pages
+        ) as fetch_by_name, patch.object(
+            page_repository, "fetch_pages_content", return_value=rows
         ) as fetch_content:
-            response = self.client.get("/api/v1/pages/ConnectionTest.php")
+            response = self.client.get("/api/v1/pages/Index.php")
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"page": page, "content": rows})
-        fetch_page.assert_called_once_with("ConnectionTest.php")
-        # Leading/trailing slashes are stripped before the LIKE.
-        fetch_content.assert_called_once_with(
-            "ConnectionTest.php", "library/ConnectionTest.php"
-        )
+        body = response.json()
+
+        # The route answers with a plain list of page/content items.
+        self.assertIsInstance(body, list)
+        self.assertEqual([item["page"] for item in body], pages)
+        # Each node gets only the content rows whose path it owns.
+        self.assertEqual([row["Id"] for row in body[0]["content"]], [1])
+        self.assertEqual([row["Id"] for row in body[1]["content"]], [2])
+
+        fetch_by_name.assert_called_once_with("Index.php")
+        # One SQL query for the whole match set, duplicate names collapsed.
+        fetch_content.assert_called_once_with(["Index.php"])
 
     def test_unknown_page_is_404(self):
-        with patch.object(page_repository, "fetch_page", return_value=None):
+        with patch.object(page_repository, "fetch_pages_by_name", return_value=[]):
             response = self.client.get("/api/v1/pages/Missing.php")
 
         self.assertEqual(response.status_code, 404)
@@ -125,15 +137,16 @@ class PageDetailEndpointTests(_RepoTestCase):
         page = {"name": "Orphan.php"}
 
         with patch.object(
-            page_repository, "fetch_page", return_value=page
+            page_repository, "fetch_pages_by_name", return_value=[page]
         ), patch.object(
-            page_repository, "fetch_page_content"
+            page_repository, "fetch_pages_content"
         ) as fetch_content:
             response = self.client.get("/api/v1/pages/Orphan.php")
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"page": page, "content": []})
-        fetch_content.assert_not_called()
+        self.assertEqual(response.json(), [{"page": page, "content": []}])
+        # A node without a name never triggers the SQL lookup.
+        fetch_content.assert_called_once_with([])
 
 
 class PageServiceTests(unittest.TestCase):
@@ -144,9 +157,33 @@ class PageServiceTests(unittest.TestCase):
         self.assertEqual(page_service._normalize_path(None), "")
         self.assertEqual(page_service._normalize_path(""), "")
 
-    def test_get_page_returns_none_when_page_missing(self):
-        with patch.object(page_repository, "fetch_page", return_value=None):
-            self.assertIsNone(page_service.get_page("nope"))
+    def test_get_pages_by_name_returns_empty_when_page_missing(self):
+        with patch.object(page_repository, "fetch_pages_by_name", return_value=[]):
+            self.assertEqual(page_service.get_pages_by_name("nope"), [])
+
+    def test_get_pages_by_name_filters_content_per_node(self):
+        pages = [
+            {"name": "Index.php", "path": "/a/Index.php"},
+            {"name": "Index.php", "path": "/b/Index.php"},
+            {"name": "NoPath.php"},
+        ]
+        rows = [
+            {"Id": 1, "name": "Index.php", "path": "a/Index.php"},
+            {"Id": 2, "name": "Index.php", "path": "b/Index.php"},
+        ]
+
+        with patch.object(
+            page_repository, "fetch_pages_by_name", return_value=pages
+        ), patch.object(
+            page_repository, "fetch_pages_content", return_value=rows
+        ) as fetch_content:
+            items = page_service.get_pages_by_name("Index.php")
+
+        self.assertEqual(len(items), 3)
+        self.assertEqual([row["Id"] for row in items[0]["content"]], [1])
+        self.assertEqual([row["Id"] for row in items[1]["content"]], [2])
+        self.assertEqual(items[2]["content"], [])
+        fetch_content.assert_called_once_with(["Index.php"])
 
     def test_get_pages_returns_empty_items_for_empty_input(self):
         with patch.object(
@@ -161,14 +198,54 @@ class PageServiceTests(unittest.TestCase):
 class PageRepositoryTests(unittest.TestCase):
     """Query text and paging math of app/db/repositories/page_repository.py."""
 
-    def test_page_content_query_is_parameterized(self):
-        with patch.object(page_repository, "fetch_rows", return_value=[]) as fetch_rows:
-            page_repository.fetch_page_content("A.php", "library/a")
+    def test_pages_by_name_returns_every_match(self):
+        class FakeRecord:
+            def __init__(self, name, path):
+                self.node = {"name": name, "path": path}
 
-        query, params = fetch_rows.call_args.args
-        self.assertIn(f"`{settings.MARIADB_DATABASE}`.`PageContent`", " ".join(query.split()))
-        self.assertIn("name = ? AND path LIKE ?", " ".join(query.split()))
-        self.assertEqual(params, ("A.php", "%library/a%"))
+            def __getitem__(self, key):
+                assert key == "p"
+                return dict(self.node)
+
+        class FakeSession:
+            def __init__(self):
+                self.calls = []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def run(self, query, **kwargs):
+                self.calls.append((query, kwargs))
+                return [
+                    FakeRecord("Index.php", "/a/Index.php"),
+                    FakeRecord("Index.php", "/b/Index.php"),
+                ]
+
+        class FakeDriver:
+            def __init__(self):
+                self.session_obj = FakeSession()
+
+            def session(self):
+                return self.session_obj
+
+        driver = FakeDriver()
+
+        with patch.object(page_repository, "get_driver", return_value=driver):
+            pages = page_repository.fetch_pages_by_name("Index.php")
+
+        query, kwargs = driver.session_obj.calls[0]
+        self.assertIn("MATCH (p:Page {name: $page_name})", " ".join(query.split()))
+        self.assertEqual(kwargs, {"page_name": "Index.php"})
+        self.assertEqual(
+            pages,
+            [
+                {"name": "Index.php", "path": "/a/Index.php"},
+                {"name": "Index.php", "path": "/b/Index.php"},
+            ],
+        )
 
     def test_pages_content_batches_names(self):
         with patch.object(page_repository, "fetch_rows", return_value=[]) as fetch_rows:

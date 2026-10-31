@@ -1,8 +1,7 @@
-from fastapi import APIRouter, HTTPException, Query,Depends
+from fastapi import APIRouter, HTTPException, Query
+
 from app.core.config import settings
 from app.core.services import page_service
-from app.api.v1.dependencies.pagination import get_pagination
-from app.core.pagination import PaginationParams
 
 router = APIRouter(prefix="/pages", tags=["Pages"])
 
@@ -25,10 +24,13 @@ async def get_pages(
 
 @router.get("/{page_name}")
 def get_page_info(page_name: str):
-    page = page_service.get_page(page_name)
+    """Return every page whose name is ``page_name``, each with its content.
 
-    if page is None:
+    Page names are not unique in the graph, so this returns a list.
+    """
+    pages = page_service.get_pages_by_name(page_name)
+
+    if not pages:
         raise HTTPException(status_code=404, detail="Page not found")
 
-    return page
-    
+    return pages

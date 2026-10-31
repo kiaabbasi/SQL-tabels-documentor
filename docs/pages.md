@@ -7,7 +7,7 @@ Source: `app/api/v1/endpoints/pages.py` · Router tag: `Pages` · Data store: Ne
 | Method | Path | Success | Error |
 | --- | --- | --- | --- |
 | `GET` | `/api/v1/pages/` | `200` paginated pages with content | — |
-| `GET` | `/api/v1/pages/{page_name}` | `200` Page node properties + content | `404` page not found |
+| `GET` | `/api/v1/pages/{page_name}` | `200` list of matching pages + content | `404` no page with that name |
 
 ---
 
@@ -85,8 +85,9 @@ curl "http://localhost:8000/api/v1/pages/?page=2"
 
 ## `GET /api/v1/pages/{page_name}`
 
-Return a single `Page` node with all of its properties, plus its rows from the
-MariaDB `PageContent` table.
+Return **every** `Page` node with this name — `Page.name` is not unique in the
+graph, so the same file name can exist under several directories — each with its
+rows from the MariaDB `PageContent` table.
 
 ### Path parameters
 
@@ -100,27 +101,35 @@ None. No pagination, no filtering, no field selection.
 
 ### Responses
 
-**`200 OK`** — `page` holds the node properties (schema-defined by the graph
-database, so the keys below are illustrative) and `content` holds the matching
-`PageContent` rows. The query has no `ORDER BY`, so their order is whatever the
-table returns:
+**`200 OK`** — a plain JSON array with one `{"page", "content"}` item per
+matching node, in whatever order the graph returns them (the query has no
+`ORDER BY`). The shape is identical to an item of `GET /api/v1/pages/`, only
+without the pagination envelope. `page` holds the node properties
+(schema-defined by the graph database, so the keys below are illustrative) and
+`content` the matching `PageContent` rows:
 
 ```json
-{
-  "page": {
-    "name": "ConnectionTest.php",
-    "path": "/library/sub/ConnectionTest.php",
-    "is_in_syspage": false
+[
+  {
+    "page": {
+      "name": "ConnectionTest.php",
+      "path": "/library/sub/ConnectionTest.php",
+      "is_in_syspage": false
+    },
+    "content": [
+      { "Id": 1, "name": "ConnectionTest.php", "path": "library/sub/ConnectionTest.php" }
+    ]
   },
-  "content": [
-    { "Id": 1, "name": "ConnectionTest.php", "path": "library/sub/ConnectionTest.php" }
-  ]
-}
+  {
+    "page": { "name": "ConnectionTest.php", "path": "/tools/old/ConnectionTest.php" },
+    "content": []
+  }
+]
 ```
 
-`content` is an empty list when the page has no `PageContent` row, or when the
-node has no `path`/`name` property to query with. A missing page is still only a
-`404`; content is never reported as an error.
+Each item's `content` is empty when no `PageContent` row matches that node's
+`name` **and** `path`, or when the node lacks a `path`/`name` property. A name
+that matches no node is still only a `404`; missing content is never an error.
 
 **`404 Not Found`** — no `Page` node matched the name:
 
@@ -136,31 +145,38 @@ curl "http://localhost:8000/api/v1/pages/گزارش%20پروژه‌ها"
 
 ### Implementation
 
-1. `pages.get_page_info` → `page_service.get_page(page_name)`
+1. `pages.get_page_info` → `page_service.get_pages_by_name(page_name)`
    (`app/core/services/page_service.py`).
-2. → `page_repository.fetch_page` (Neo4j):
+2. → `page_repository.fetch_pages_by_name` (Neo4j):
 
    ```cypher
    MATCH (p:Page {name: $page_name})
    RETURN p
    ```
 
-   `result.single()` → `dict(record["p"])`, or `None` when nothing matched (→ 404).
-3. The service strips the surrounding `/` from the node's `path`
-   (`/library/sub/ConnectionTest.php` → `library/sub/ConnectionTest.php`) and
-   calls `page_repository.fetch_page_content` with the node's `name` property:
+   Every record becomes `dict(record["p"])`; an empty result list means no such
+   page (→ 404).
+3. The service collects the distinct names of the matched nodes that have both a
+   `name` and a `path` (slashes stripped from `path`) and fetches their content
+   with **one** query — the batch helper the listing route uses, so N matches do
+   not become N SQL round-trips:
 
    ```sql
-   SELECT * FROM `<MARIADB_DATABASE>`.`PageContent`
-   WHERE name = ? AND path LIKE ?        -- ('ConnectionTest.php', '%library/sub/ConnectionTest.php%')
+   SELECT * FROM `<MARIADB_DATABASE>`.`PageContent` WHERE name IN (?, ?)
    ```
 
-4. Response is `{"page": <node properties>, "content": [<rows>]}`.
+   When no node has a path the query is skipped entirely.
+4. Each node then gets the rows that contain **its** slash-stripped path
+   (`/library/sub/ConnectionTest.php` → `library/sub/ConnectionTest.php`), so
+   two nodes with the same name under different directories do not share rows.
+5. Response is `[{"page": <node properties>, "content": [<rows>]}, ...]`, and
+   the handler raises `404` when the list is empty.
 
 ### Notes
 
 - Name matching is delegated to Neo4j, so it is exact and case-sensitive —
   URL-encode non-ASCII page names.
+- Every match is returned; there is no limit on how many nodes share a name.
 - Properties are returned verbatim inside `page`; multi-valued or nested
   properties come back as Cypher lists/maps.
 - The graph hit is authoritative: a page can exist in Neo4j with no matching
@@ -171,5 +187,3 @@ curl "http://localhost:8000/api/v1/pages/گزارش%20پروژه‌ها"
   directory path.
 - The handler is a plain `def`, so it runs in FastAPI's threadpool (the Neo4j
   driver is blocking). Keep it that way unless the driver call is awaited.
-- The module imports `settings`, `Query`, `Depends`, `get_pagination` and
-  `PaginationParams`, none of which this route uses — omit them in new modules.

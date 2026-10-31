@@ -71,9 +71,10 @@ Rules that follow from this:
   factory legacy code). Return `None`/`[]`/`{}` and let the caller decide.
 - **Services are thin wrappers.** Keep pass-throughs one line (e.g.
   `table_service.get_table_fields_service`). Put real logic in the service only
-  when it belongs between the stores and the transport: `page_service.get_page`
-  normalizes the Neo4j path, fetches the `PageContent` rows and returns
-  `{"page": ..., "content": ...}`, and `table_service.get_table_relations_service`
+  when it belongs between the stores and the transport:
+  `page_service.get_pages_by_name` normalizes the Neo4j path, fetches the
+  `PageContent` rows for all same-name nodes at once and returns
+  `[{"page": ..., "content": ...}, ...]`, and `table_service.get_table_relations_service`
   reshapes rows into read/write/other lists.
 - Query text stays in repositories; no ORM models exist yet
   (`app/db/models/__init__.py` and `app/db/schemas/__init__.py` are empty).
@@ -165,7 +166,7 @@ Tests never touch a real database: they patch `app.db.mariadb.fetch_rows` and
 that `table_service` binds its imports directly
 (`from ... import fetch_tables`), so its collaborators are patched on
 `app.core.services.table_service`, while `page_service` keeps the module
-(`page_repository.fetch_page`) and is patched on the repository module.
+(`page_repository.fetch_pages_by_name`) and is patched on the repository module.
 
 `app/tests/__init__.py` registers a stand-in for the native `mariadb` client only
 when it cannot be imported, so the suite runs on machines without libmariadb. The

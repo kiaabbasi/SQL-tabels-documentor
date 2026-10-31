@@ -7,7 +7,7 @@ def _normalize_path(path: str | None) -> str:
 
 
 def _content_for(page: dict, rows_by_name: dict[str, list[dict]]) -> list[dict]:
-    """Select the content rows that belong to one page (same rule as get_page)."""
+    """Select the content rows that belong to one page (name + path rule)."""
     page_name = page.get("name")
     path = _normalize_path(page.get("path"))
 
@@ -22,23 +22,38 @@ def _content_for(page: dict, rows_by_name: dict[str, list[dict]]) -> list[dict]:
     ]
 
 
-def get_page(name: str) -> dict | None:
-    """Return the graph page together with its MariaDB content rows."""
-    page = page_repository.fetch_page(name)
+def get_pages_by_name(name: str) -> list[dict]:
+    """Return every graph page with this name, each with its MariaDB content.
 
-    if page is None:
-        return None
+    ``Page.name`` is not unique, so one name can match several nodes under
+    different paths. Content is fetched once for the whole match set and
+    filtered per node, so this stays one SQL query regardless of how many
+    nodes matched. Returns [] when the name matches no page.
+    """
+    pages = page_repository.fetch_pages_by_name(name)
 
-    page_name = page.get("name")
-    path = _normalize_path(page.get("path"))
+    if not pages:
+        return []
 
-    content = (
-        page_repository.fetch_page_content(page_name, path)
-        if page_name and path
-        else []
+    # Only nodes that can own content need a lookup: content is matched by name
+    # and path, so a node missing either one always gets []. Deduplicate while
+    # keeping the graph order, so the IN (...) list is stable.
+    page_names = list(
+        dict.fromkeys(
+            page["name"]
+            for page in pages
+            if page.get("name") and _normalize_path(page.get("path"))
+        )
     )
 
-    return {"page": page, "content": content}
+    rows_by_name: dict[str, list[dict]] = {}
+    for row in page_repository.fetch_pages_content(page_names):
+        rows_by_name.setdefault(row.get("name"), []).append(row)
+
+    return [
+        {"page": graph_page, "content": _content_for(graph_page, rows_by_name)}
+        for graph_page in pages
+    ]
 
 
 def get_pages(page: int, page_size: int) -> tuple[list[dict], bool]:
