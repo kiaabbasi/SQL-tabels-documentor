@@ -13,7 +13,7 @@ project-management system. Metadata lives in two stores:
 
 No authentication, no server-side HTML. Every endpoint returns raw JSON built
 from the database results. The only write path is the documentor batch job
-(`POST /api/v1/documentor/all/start/`), which saves generated field descriptions
+(`GET /api/v1/documentor/all/start/`), which saves generated field descriptions
 to `MIS_TableFields`; the per-table `start_documentor` route still writes nothing.
 
 ## Quickstart

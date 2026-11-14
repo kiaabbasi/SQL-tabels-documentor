@@ -10,6 +10,7 @@ The services are the only data source, so this stays free of Cypher/SQL.
 
 import json
 import re
+import time
 from datetime import date, datetime
 
 from app.core import job_registry
@@ -378,6 +379,11 @@ Return the JSON using the exact output structure defined in the system prompt.""
 # field (or a dead LLM gateway) cannot spin through the whole database.
 MAX_CONSECUTIVE_FAILURES = 5
 
+# The LLM gateway is shared with other callers, so the batch pauses before each
+# next field and backs off longer after a failed one.
+FIELD_DELAY_SECONDS = 1
+ERROR_DELAY_SECONDS = 5
+
 
 def fetch_undocumented_fields() -> list[dict]:
     """Every row behind ``/api/v1/tables/fields/without-description/``.
@@ -528,6 +534,11 @@ def run_all_tables_job(job_id: str) -> None:
     ``failed``. A stop request ends it as ``stopped`` once the field in progress
     is finished. Failures never escape: nobody waits on this task's return
     value.
+
+    Fields are processed strictly one at a time in this single background task,
+    with no worker pool or extra thread. There is a short pause before each next
+    field (``FIELD_DELAY_SECONDS``) and a longer one after a failure
+    (``ERROR_DELAY_SECONDS``).
     """
     registry = job_registry.registry
     registry.start_batch(job_id)
@@ -550,10 +561,14 @@ def run_all_tables_job(job_id: str) -> None:
                 pending_by_table.setdefault(table_name, set()).add(field_name)
 
         written_by_table: dict[str, set[str]] = {}
+        last_failed = False
 
-        for row in rows:
+        for index, row in enumerate(rows):
             if registry.batch_stop_requested(job_id):
                 break
+
+            if index:
+                time.sleep(ERROR_DELAY_SECONDS if last_failed else FIELD_DELAY_SECONDS)
 
             table_name = _clean(row.get("TableName"))
             field_name = _clean(row.get("FieldName"))
@@ -573,12 +588,14 @@ def run_all_tables_job(job_id: str) -> None:
                 if _abort_after_failures(registry, job_id):
                     return
 
+                last_failed = True
                 continue
 
             if field_name in written_by_table.get(table_name, set()):
                 registry.record_batch_field(
                     job_id, table_name, field_name, job_registry.COMPLETED, None
                 )
+                last_failed = False
                 continue
 
             table_job_id = registry.create(table_name)
@@ -601,6 +618,7 @@ def run_all_tables_job(job_id: str) -> None:
                 if _abort_after_failures(registry, job_id):
                     return
 
+                last_failed = True
                 continue
 
             try:
@@ -626,6 +644,7 @@ def run_all_tables_job(job_id: str) -> None:
                 if _abort_after_failures(registry, job_id):
                     return
 
+                last_failed = True
                 continue
 
             written_by_table.setdefault(table_name, set()).update(saved)
@@ -640,6 +659,7 @@ def run_all_tables_job(job_id: str) -> None:
                 registry.record_batch_field(
                     job_id, table_name, field_name, job_registry.COMPLETED, table_job_id
                 )
+                last_failed = False
             else:
                 registry.record_batch_field(
                     job_id,
@@ -649,6 +669,7 @@ def run_all_tables_job(job_id: str) -> None:
                     table_job_id,
                     f"the LLM answer did not describe field '{field_name}'",
                 )
+                last_failed = True
 
             if _abort_after_failures(registry, job_id):
                 return

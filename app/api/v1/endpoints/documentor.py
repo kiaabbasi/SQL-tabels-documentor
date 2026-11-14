@@ -6,7 +6,7 @@ from app.core.services import documentor_service, table_service
 router = APIRouter(prefix="/documentor", tags=["Documentor"])
 
 
-@router.post("/all/start/")
+@router.get("/all/start/")
 def start_document_all_job(background_tasks: BackgroundTasks):
     """Start the background job that documents every undocumented field.
 
@@ -50,7 +50,7 @@ def get_document_all_job():
     return job
 
 
-@router.post("/all/stop/")
+@router.get("/all/stop/")
 def stop_document_all_job():
     """Ask the batch job to stop after the field it is currently documenting.
 

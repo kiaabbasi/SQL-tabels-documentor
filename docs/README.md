@@ -21,7 +21,7 @@ Non-router routes defined directly on `app`:
 - **Base path:** every router is mounted with `prefix="/api/v1"`.
 - **Content type:** `application/json` only. There are no file uploads or form
   bodies, and the API is read-only apart from the documentor batch job: with
-  `POST /api/v1/documentor/all/start/` it writes generated field descriptions
+  `GET /api/v1/documentor/all/start/` it writes generated field descriptions
   into `MIS_TableFields`. Every other route is `GET` only.
 - **Auth:** none. Headers such as `PERSON-ID` are only read by
   `RequestContextMiddleware` and the (currently unused) SQLAlchemy audit logger.

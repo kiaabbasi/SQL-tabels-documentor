@@ -15,9 +15,9 @@ field descriptions back to MariaDB.
 | `GET` | `/api/v1/documentor/{table_name}/context/` | Neo4j + MariaDB | `200` context text | `404` table row missing |
 | `GET` | `/api/v1/documentor/{table_name}/start_documentor/` | MariaDB + Neo4j + LLM | `200` job id | `404` table row missing |
 | `GET` | `/api/v1/documentor/jobs/{job_id}/` | in-memory registry | `200` job state | `404` unknown job |
-| `POST` | `/api/v1/documentor/all/start/` | in-memory registry | `200` batch state | `409` batch already active |
+| `GET` | `/api/v1/documentor/all/start/` | in-memory registry | `200` batch state | `409` batch already active |
 | `GET` | `/api/v1/documentor/all/` | in-memory registry | `200` batch state | `404` no batch started |
-| `POST` | `/api/v1/documentor/all/stop/` | in-memory registry | `200` batch state | `404` no batch started |
+| `GET` | `/api/v1/documentor/all/stop/` | in-memory registry | `200` batch state | `404` no batch started |
 
 ---
 
@@ -209,7 +209,7 @@ served by `GET /api/v1/documentor/all/`.
 
 ---
 
-## `POST /api/v1/documentor/all/start/`
+## `GET /api/v1/documentor/all/start/`
 
 Starts the one background job that documents **every field** that still has no
 description, and returns its state immediately. There is only one such job and
@@ -276,6 +276,10 @@ A finished (`completed`, `failed` or `stopped`) batch does not block a new one.
    distinguishable from a database one.
 6. A stop request ends the batch before the next field, so the field in progress
    is always finished and saved. The batch then reports `status="stopped"`.
+7. Fields are handled strictly one after another inside the single background
+   task — no thread pool and no parallel LLM calls. Before each next field the
+   job waits `FIELD_DELAY_SECONDS` (1 s); after a failed field it waits
+   `ERROR_DELAY_SECONDS` (5 s) instead.
 
 The returned snapshot is taken before the background task runs, so it always
 reports `status="pending"` and `total_fields=0`; both change within a poll or
@@ -332,7 +336,7 @@ Returned before the first `start` (per-table jobs are not batch jobs).
 
 ---
 
-## `POST /api/v1/documentor/all/stop/`
+## `GET /api/v1/documentor/all/stop/`
 
 Asks the batch to stop. The worker checks the flag **before each field**, so the
 field in progress is completed and saved first, then the batch ends with

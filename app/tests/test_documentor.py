@@ -446,7 +446,7 @@ class DocumentorServiceTests(unittest.TestCase):
 
 
 class DocumentAllStartTests(unittest.TestCase):
-    """POST /api/v1/documentor/all/start/"""
+    """GET /api/v1/documentor/all/start/"""
 
     def setUp(self):
         self.client = TestClient(main.app)
@@ -454,7 +454,7 @@ class DocumentAllStartTests(unittest.TestCase):
 
     def test_returns_a_pending_job_and_queues_the_worker(self):
         with patch.object(documentor_service, "run_all_tables_job") as worker:
-            response = self.client.post("/api/v1/documentor/all/start/")
+            response = self.client.get("/api/v1/documentor/all/start/")
 
         self.assertEqual(response.status_code, 200)
 
@@ -470,8 +470,8 @@ class DocumentAllStartTests(unittest.TestCase):
 
     def test_second_start_while_active_is_409(self):
         with patch.object(documentor_service, "run_all_tables_job"):
-            self.client.post("/api/v1/documentor/all/start/")
-            response = self.client.post("/api/v1/documentor/all/start/")
+            self.client.get("/api/v1/documentor/all/start/")
+            response = self.client.get("/api/v1/documentor/all/start/")
 
         self.assertEqual(response.status_code, 409)
         self.assertEqual(
@@ -483,12 +483,12 @@ class DocumentAllStartTests(unittest.TestCase):
         job_registry.registry.complete_batch(first)
 
         with patch.object(documentor_service, "run_all_tables_job"):
-            response = self.client.post("/api/v1/documentor/all/start/")
+            response = self.client.get("/api/v1/documentor/all/start/")
 
         self.assertEqual(response.status_code, 200)
 
     def test_trailing_slash_is_kept(self):
-        response = self.client.post(
+        response = self.client.get(
             "/api/v1/documentor/all/start", follow_redirects=False
         )
 
@@ -496,7 +496,7 @@ class DocumentAllStartTests(unittest.TestCase):
 
 
 class DocumentAllStatusTests(unittest.TestCase):
-    """GET /api/v1/documentor/all/{job_id}/"""
+    """GET /api/v1/documentor/all/"""
 
     def setUp(self):
         self.client = TestClient(main.app)
@@ -562,7 +562,7 @@ class DocumentAllStatusTests(unittest.TestCase):
 
 
 class DocumentAllStopTests(unittest.TestCase):
-    """POST /api/v1/documentor/all/{job_id}/stop/"""
+    """GET /api/v1/documentor/all/stop/"""
 
     def setUp(self):
         self.client = TestClient(main.app)
@@ -572,7 +572,7 @@ class DocumentAllStopTests(unittest.TestCase):
         job_id = job_registry.registry.create_batch()
         job_registry.registry.start_batch(job_id)
 
-        body = self.client.post("/api/v1/documentor/all/stop/").json()
+        body = self.client.get("/api/v1/documentor/all/stop/").json()
 
         self.assertEqual(body["status"], job_registry.RUNNING)
         self.assertTrue(body["stop_requested"])
@@ -582,13 +582,13 @@ class DocumentAllStopTests(unittest.TestCase):
         job_id = job_registry.registry.create_batch()
         job_registry.registry.complete_batch(job_id)
 
-        body = self.client.post("/api/v1/documentor/all/stop/").json()
+        body = self.client.get("/api/v1/documentor/all/stop/").json()
 
         self.assertEqual(body["status"], job_registry.COMPLETED)
         self.assertFalse(body["stop_requested"])
 
     def test_without_a_started_batch_is_404(self):
-        response = self.client.post("/api/v1/documentor/all/stop/")
+        response = self.client.get("/api/v1/documentor/all/stop/")
 
         self.assertEqual(response.status_code, 404)
         self.assertEqual(
@@ -609,6 +609,9 @@ class DocumentAllJobTests(unittest.TestCase):
     def setUp(self):
         job_registry.registry.clear()
         self.job_id = job_registry.registry.create_batch()
+        sleep = patch.object(documentor_service.time, "sleep")
+        self.sleep = sleep.start()
+        self.addCleanup(sleep.stop)
 
     def _run(
         self,
@@ -793,6 +796,27 @@ class DocumentAllJobTests(unittest.TestCase):
         self.assertEqual(job["total_fields"], 0)
         self.assertEqual(job["done"], 0)
         self.assertEqual(runs, [])
+        self.sleep.assert_not_called()
+
+    def test_waits_one_second_between_fields(self):
+        self._run()
+
+        self.assertEqual(
+            [call.args[0] for call in self.sleep.call_args_list],
+            [documentor_service.FIELD_DELAY_SECONDS] * 2,
+        )
+
+    def test_waits_five_seconds_after_a_failed_field(self):
+        rows = [
+            {"TableName": "Projects", "FieldName": "Title"},
+            {"TableName": "Users", "FieldName": "Name"},
+        ]
+        self._run(rows=rows, fail_tables=("Projects",))
+
+        self.assertEqual(
+            [call.args[0] for call in self.sleep.call_args_list],
+            [documentor_service.ERROR_DELAY_SECONDS],
+        )
 
 
 class DocumentAllFetchTests(unittest.TestCase):
