@@ -39,6 +39,12 @@ class AppRoutesTests(unittest.TestCase):
                 "/api/v1/tables/{table_name}/fields/",
                 "/api/v1/tables/{table_name}/fields/{field_name}/",
                 "/api/v1/tables/{table_name}/info/",
+                "/api/v1/documentor/{table_name}/context/",
+                "/api/v1/documentor/{table_name}/start_documentor/",
+                "/api/v1/documentor/jobs/{job_id}/",
+                "/api/v1/documentor/all/",
+                "/api/v1/documentor/all/start/",
+                "/api/v1/documentor/all/stop/",
             },
         )
 

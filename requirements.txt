@@ -10,3 +10,4 @@ pytest
 httpx
 pydantic_settings
 python-dateutil
+debugpy

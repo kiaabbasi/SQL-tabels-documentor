@@ -16,8 +16,12 @@ class Settings(BaseSettings):
 
     # MariaDB configuration
     MARIADB_ADDRESS: str | None = None
-    MARIADB_ROOT_PASSWORD: str | None = None
+    MARIADB_USERNAME: str | None = None
+    MARIADB_PASSWORD: str | None = None
     MARIADB_DATABASE: str = "myDataBase"
+
+    # LLM gateway (app/utils/ai_client.py)
+    AI_X_API_KEY: str | None = None
 
     # Application configuration
     DEBUG: bool = True

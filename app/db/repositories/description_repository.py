@@ -1,5 +1,5 @@
 from app.core.config import settings
-from app.db.mariadb import fetch_rows
+from app.db.mariadb import execute, fetch_rows
 
 # A description counts as "missing" when it is NULL, an empty string,
 # or the placeholder text "نامشخص" (unknown).
@@ -76,3 +76,25 @@ def fetch_fields_without_description(
     Returns {"items": [...], "has_more_page": bool}.
     """
     return _fetch_page("MIS_TableFields", "description", "id", limit, offset)
+
+
+def update_field_descriptions(
+    table_name: str,
+    descriptions: dict[str, str],
+) -> int:
+    """Write generated descriptions into MIS_TableFields.
+
+    One ``UPDATE`` per field, keyed by table and field name so only the intended
+    row changes. Returns the number of rows updated.
+    """
+    query = (
+        f"UPDATE `{settings.MARIADB_DATABASE}`.`MIS_TableFields`"
+        " SET description = ? WHERE TableName = ? AND FieldName = ?"
+    )
+
+    updated = 0
+
+    for field_name, description in descriptions.items():
+        updated += execute(query, (description, table_name, field_name))
+
+    return updated

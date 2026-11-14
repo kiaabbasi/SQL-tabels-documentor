@@ -1,11 +1,12 @@
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
 
 import main
 from app.core.config import settings
 from app.core.services import table_service
+from app.db import mariadb as mariadb_db
 from app.db.repositories import description_repository, table_repository
 
 PAGE_SIZE = settings.PAGINATIONSIZE
@@ -292,6 +293,23 @@ class DescriptionRepositoryTests(unittest.TestCase):
         self.assertNotIn("LIMIT", query)
         self.assertEqual(page, {"items": rows, "has_more_page": False})
 
+    def test_update_field_descriptions_updates_one_row_per_field(self):
+        with patch.object(description_repository, "execute", return_value=1) as execute:
+            updated = description_repository.update_field_descriptions(
+                "Projects", {"Title": "عنوان", "Code": "شناسه"}
+            )
+
+        self.assertEqual(updated, 2)
+        self.assertEqual(execute.call_count, 2)
+
+        query, params = execute.call_args_list[0].args
+        flat = " ".join(query.split())
+        self.assertTrue(flat.startswith("UPDATE"))
+        self.assertIn(f"`{settings.MARIADB_DATABASE}`.`MIS_TableFields`", flat)
+        self.assertIn("SET description = ?", flat)
+        self.assertIn("WHERE TableName = ? AND FieldName = ?", flat)
+        self.assertEqual(params, ("عنوان", "Projects", "Title"))
+
 
 class TableRepositoryTests(unittest.TestCase):
     def test_fetch_table_fields_is_parameterized(self):
@@ -389,6 +407,49 @@ class TableRepositoryTests(unittest.TestCase):
                 {"page_name": "p2", "actions": []},
             ],
         )
+
+
+class MariaDbExecuteTests(unittest.TestCase):
+    """app/db/mariadb.py::execute"""
+
+    def _pool(self, rowcount=1, error=None):
+        cursor = MagicMock()
+        cursor.rowcount = rowcount
+        if error is not None:
+            cursor.execute.side_effect = error
+
+        connection = MagicMock()
+        connection.cursor.return_value = cursor
+
+        pool = MagicMock()
+        pool.get_connection.return_value = connection
+
+        return pool, connection, cursor
+
+    def test_commits_and_returns_the_row_count(self):
+        pool, connection, cursor = self._pool(rowcount=2)
+
+        with patch.object(mariadb_db, "get_connection_pool", return_value=pool):
+            updated = mariadb_db.execute("UPDATE t SET a = ?", ("x",))
+
+        self.assertEqual(updated, 2)
+        cursor.execute.assert_called_once_with("UPDATE t SET a = ?", ("x",))
+        cursor.close.assert_called_once_with()
+        connection.commit.assert_called_once_with()
+        connection.rollback.assert_not_called()
+        connection.close.assert_called_once_with()
+
+    def test_rolls_back_and_closes_on_error(self):
+        pool, connection, cursor = self._pool(error=RuntimeError("boom"))
+
+        with patch.object(mariadb_db, "get_connection_pool", return_value=pool):
+            with self.assertRaises(RuntimeError):
+                mariadb_db.execute("UPDATE t SET a = ?")
+
+        cursor.close.assert_called_once_with()
+        connection.commit.assert_not_called()
+        connection.rollback.assert_called_once_with()
+        connection.close.assert_called_once_with()
 
 
 if __name__ == "__main__":

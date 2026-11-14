@@ -6,6 +6,7 @@ Reference for every route registered in `main.py`. One file per endpoint module:
 | --- | --- | --- |
 | `app/api/v1/endpoints/pages.py` | `/api/v1/pages` | [pages.md](pages.md) |
 | `app/api/v1/endpoints/tables.py` | `/api/v1/tables` | [tables.md](tables.md) |
+| `app/api/v1/endpoints/documentor.py` | `/api/v1/documentor` | [documentor.md](documentor.md) |
 
 Non-router routes defined directly on `app`:
 
@@ -18,8 +19,10 @@ Non-router routes defined directly on `app`:
 ## Conventions shared by all routes
 
 - **Base path:** every router is mounted with `prefix="/api/v1"`.
-- **Content type:** `application/json` only. There are no file uploads, form
-  bodies or writes — the API is read-only (`GET` only).
+- **Content type:** `application/json` only. There are no file uploads or form
+  bodies, and the API is read-only apart from the documentor batch job: with
+  `POST /api/v1/documentor/all/start/` it writes generated field descriptions
+  into `MIS_TableFields`. Every other route is `GET` only.
 - **Auth:** none. Headers such as `PERSON-ID` are only read by
   `RequestContextMiddleware` and the (currently unused) SQLAlchemy audit logger.
 - **Trailing slash:** paths are declared with a trailing slash (`/tables/`), so

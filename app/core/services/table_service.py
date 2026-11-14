@@ -2,7 +2,8 @@ from app.core.config import settings
 from app.db.repositories.description_repository import (
     fetch_field_data_mappings_without_show_value,
     fetch_fields_without_description,
-    fetch_tables_without_description
+    fetch_tables_without_description,
+    update_field_descriptions,
 )
 from app.db.repositories.table_repository import (
     fetch_field_data_mappings,
@@ -62,7 +63,7 @@ def get_tables_without_description_service(*args, **kwargs) -> dict:
     return fetch_tables_without_description(*args, **kwargs)
 
 
-def get_fields_without_description_service(*args, **kwargs) -> list[dict]:
+def get_fields_without_description_service(*args, **kwargs) -> dict:
     return fetch_fields_without_description(*args, **kwargs)
 
 
@@ -70,5 +71,10 @@ def get_field_data_mappings_service(name: str) -> list[dict]:
     return fetch_field_data_mappings(name)
 
 
-def get_field_data_mappings_without_show_value_service(*args, **kwargs) -> list[dict]:
+def get_field_data_mappings_without_show_value_service(*args, **kwargs) -> dict:
     return fetch_field_data_mappings_without_show_value(*args, **kwargs)
+
+
+def set_field_descriptions_service(table_name: str, descriptions: dict[str, str]) -> int:
+    """Save generated field descriptions for one table, returning rows updated."""
+    return update_field_descriptions(table_name, descriptions)

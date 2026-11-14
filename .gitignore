@@ -20,3 +20,5 @@ app/.env
 #ignore .git files
 .git;
 
+# Ignore build archives
+*.zip

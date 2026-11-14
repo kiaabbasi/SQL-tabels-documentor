@@ -11,8 +11,10 @@ project-management system. Metadata lives in two stores:
 - **MariaDB** — relational metadata tables (`MIS_Tables`, `MIS_TableFields`,
   `FieldDataMappings`, ...).
 
-No authentication, no writes, no server-side HTML. Every endpoint returns raw
-JSON built from the database results.
+No authentication, no server-side HTML. Every endpoint returns raw JSON built
+from the database results. The only write path is the documentor batch job
+(`POST /api/v1/documentor/all/start/`), which saves generated field descriptions
+to `MIS_TableFields`; the per-table `start_documentor` route still writes nothing.
 
 ## Quickstart
 
@@ -28,8 +30,8 @@ uvicorn main:app --reload --port 8000
 - Docker: `docker compose up --build` (compose passes `app/.env` via `env_file`).
 
 Entry point is `main.py`; it mounts `/static`, registers
-`app.include_router(..., prefix="/api/v1")` for the `tables` and `pages` routers,
-adds CORS and `RequestContextMiddleware`.
+`app.include_router(..., prefix="/api/v1")` for the `tables`, `pages` and
+`documentor` routers, adds CORS and `RequestContextMiddleware`.
 
 ## Environment variables
 
@@ -42,8 +44,9 @@ database access.
 | `NEO4J_ADDRESS` | Bolt URI, e.g. `bolt://localhost:7687` |
 | `NEO4J_USERNAME`, `NEO4J_PASSWORD` | Neo4j credentials |
 | `MARIADB_ADDRESS` | `host:port` (split on the last `:`) |
-| `MARIADB_ROOT_PASSWORD` | MariaDB password |
+| `MARIADB_USERNAME`, `MARIADB_PASSWORD` | MariaDB credentials |
 | `MARIADB_DATABASE` | Schema name, default `myDataBase` |
+| `AI_X_API_KEY` | API key for the internal LLM gateway (`app/utils/ai_client.py`), sent as the `X-API-Key` header |
 | `DEBUG` | Enables DEBUG logging, default `True` |
 | `PAGINATIONSIZE` | Page size for every paginated endpoint, default `50` |
 | `ROOT_PATH` | Read in `main.py`, currently only logged/available as a constant |
@@ -60,7 +63,7 @@ app/core/services/*.py      Thin business logic / orchestration, returns plain d
 app/db/repositories/*.py    Cypher + SQL, one module per data domain
         ↓
 app/db/neo4j.py             Lazy Neo4j driver singleton
-app/db/mariadb.py           Lazy MariaDB connection pool + fetch_rows()
+app/db/mariadb.py           Lazy MariaDB connection pool + fetch_rows()/execute()
 ```
 
 Rules that follow from this:
@@ -94,9 +97,11 @@ Return `record["x"]._properties` / `dict(node)` when the endpoint should emit a
 flat JSON object. An empty result is the signal for "does not exist" (→ 404 at
 the endpoint layer).
 
-**MariaDB** (`app/db/mariadb.py`): go through `fetch_rows(query, params)`, which
-borrows from a pool (`pool_size=5`), maps rows to `dict` via `cursor.description`,
-and closes the connection. Parameter style is the driver's `?`, and the schema is
+**MariaDB** (`app/db/mariadb.py`): reads go through `fetch_rows(query, params)`,
+which borrows from a pool (`pool_size=5`), maps rows to `dict` via
+`cursor.description`, and closes the connection. Write statements go through
+`execute(query, params)` on the same pool; it commits, rolls back on error and
+returns the row count. Parameter style is the driver's `?`, and the schema is
 qualified explicitly so pooled connections on another default schema still work:
 
 ```python
@@ -208,4 +213,5 @@ uvicorn main:app --port 8000                   # then GET /docs and exercise the
 
 - [docs/pages.md](docs/pages.md) — `/api/v1/pages`
 - [docs/tables.md](docs/tables.md) — `/api/v1/tables`
+- [docs/documentor.md](docs/documentor.md) — `/api/v1/documentor` (AI context text built from the table services)
 - [docs/README.md](docs/README.md) — docs index and conventions shared by all routes

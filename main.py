@@ -2,7 +2,7 @@ from app.core.logging_config import logger
 import os
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from app.api.v1.endpoints import tables,pages
+from app.api.v1.endpoints import tables, pages, documentor
 from app.middlewares.middleware import RequestContextMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.openapi.docs import get_swagger_ui_html
@@ -45,6 +45,7 @@ app.add_middleware(
 app.add_middleware(RequestContextMiddleware)
 app.include_router(tables.router, prefix="/api/v1")
 app.include_router(pages.router,prefix="/api/v1")
+app.include_router(documentor.router,prefix="/api/v1")
 @app.get("/health")
 async def health():
     return {" OK ": True}
