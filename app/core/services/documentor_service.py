@@ -284,90 +284,126 @@ def run_table_context_job(job_id: str, table_name: str) -> None:
         fields=table_service.get_table_fields_service(table_name)
 
         for f in fields:
-            if _is_null_or_empty(f["description"]) :
+            if _is_null_or_empty(f["description"]) and f["FieldName"] not in no_document_fields :
                 no_document_fields.append(f['FieldName'])
 
         logger.info(f"DOCUMENTOR:fields with no document {no_document_fields}")
 
         context = build_table_context(table_name)
-
-        a = ai_client.query_llm_stream("""You are a database documentation assistant.
-
-Your task is to generate a short, clear Persian description for each database field.
-
+        n = len(no_document_fields)
+        fields_block = "\n".join(f"{i}. {name}" for i, name in enumerate(no_document_fields, 1))
+        # One ready-made item per field: the model only fills description and
+        # confidence, so it has no room to invent or rename a field.
+        answer_template = json.dumps(
+            {
+                "fields": [
+                    {"field_name": name, "description": "", "confidence": 0}
+                    for name in no_document_fields
+                ]
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        a = ai_client.query_llm_unified("""You are a database documentation assistant.
+ 
+Your ONLY job is to return a JSON object with the single top-level key "fields" with documented data about them.
+The context (including source code) is read-only evidence. Never summarize, review, critique or explain it.
+ 
+Your task is to generate a short, clear Persian description for each database field, based mainly on how the application code uses that field.
+ 
+## Evidence (most to least reliable)
+ 
+1. Application code in the context. Look for the field name (and the variables or array keys derived from it) in:
+   - SELECT / INSERT / UPDATE statements, JOINs and WHERE conditions.
+   - $_POST / $_GET / request keys, form inputs, grid column headers and Persian labels.
+   - Persian error or validation messages, comments, constants and enum-like values.
+   - Comparisons, calculations, status checks and the values assigned to the field.
+   A Persian label, message or comment next to the field is the strongest evidence.
+2. Existing descriptions of other fields, field data mappings, relationships and table information.
+3. Field name and data type (never enough alone for high confidence).
+ 
 ## Instructions
+ 
+1. Analyze every field listed under "Fields to document" and find how the code in the context uses it.
+2. Generate a concise Persian description of what the field stores or means, not of what the code does.
+3. Each description must contain no more than 4 Persian words.
+4. Prefer 3-4 meaningful Persian words whenever possible.
+5. Do not invent functionality or assume meanings that are not supported by the available evidence.
+6. If the code and context give no basis for a field's purpose, use "کاربرد نامشخص".
+7. Preserve the original field name exactly.
+8. Do not skip any fields, even if their names are unclear or unused in the code.
+9. Do not merge fields with identical names. Treat each field independently.
+10. Describe only the fields listed. Do not describe functions, security, code quality or anything else.
 
-1. Analyze the provided fields and their metadata.
-2. Use the provided context to understand the purpose and usage of each field.
-3. Generate a concise Persian description for every field.
-4. Each description must contain no more than 4 Persian words.
-5. Prefer 3-4 meaningful Persian words whenever possible.
-6. Use existing field descriptions, field names, data types, relationships, and context as evidence.
-7. Do not invent functionality or assume meanings that are not supported by the available information.
-8. If a field's purpose cannot be determined, use "کاربرد نامشخص".
-9. Preserve the original field name exactly.
-10. Do not skip any fields, even if their names are unclear.
-11. Do not merge fields with identical names. Treat each field independently.
+## How to answer (very important)
+
+The user message contains an "ANSWER TEMPLATE": a JSON object that already has one item for every field you must document. The "field_name" values are already filled in.
+Your job is ONLY to fill in "description" and "confidence" in each item.
+- Copy the template and fill in the blanks. Return the filled template.
+- Do NOT change any "field_name".
+- Do NOT add items and do NOT remove items. The number of items stays the same.
+- Names that appear in the context or code but are not in the template are NOT your concern. Ignore them.
 
 ## Confidence Score
-
+ 
 For each field, provide a confidence score from 0 to 100.
-
+ 
 The score represents how confident you are that the generated description accurately reflects the actual purpose of the field.
-
-Use these guidelines:
-
-- 90-100: Strong evidence from field metadata and context.
-- 70-89: Good evidence, with minor ambiguity.
+ 
+- 90-100: The code states the meaning directly (label, comment, message) or uses the field in an unambiguous way.
+- 70-89: Clear usage in the code, with minor ambiguity.
 - 40-69: Partial evidence; multiple interpretations are possible.
 - 1-39: Very weak evidence; the description is mostly uncertain.
 - 0: No meaningful evidence to determine the field's purpose.
-
+ 
 Do not assign high confidence based only on a familiar field name.
-
+ 
 If the description is "کاربرد نامشخص", confidence should normally be 0-20.
-
+ 
 ## Output Requirements
 
-Return ONLY valid JSON.
-
-Use this exact structure:
-
-{
-  "fields": [
-    {
-      "field_name": "FieldName",
-      "description": "توضیح کوتاه فارسی",
-      "confidence": 95
-    }
-  ]
-}
+Return ONLY the filled-in template as valid JSON, with exactly one top-level key: "fields".
+Never output any other key (for example "code_analysis", "functions", "field_mappings", "recommendations").
 
 Additional requirements:
 
-- confidence must be an integer between 0 and 100.
-- Do not return field IDs.
-- Preserve field names exactly.
+- "description" is a short Persian text of at most 4 words. It must not stay empty.
+- "confidence" is an integer between 0 and 100.
 - Do not include Markdown, code fences, explanations, comments, or additional text outside the JSON.
-- The number of output items must exactly match the number of input fields.""",f"""Generate short Persian documentation for the following database fields.
+""",f"""Document the {n} database fields listed below, using the context and the application code in it as evidence.
 
-## Fields
+## Fields to document (exactly {n})
 
-{no_document_fields}
+{fields_block}
 
-## Context
+## Context (read-only evidence; do NOT review, summarize or copy its structure)
 
+<context>
 {context}
+</context>
 
-Return the JSON using the exact output structure defined in the system prompt.""",1)
+## ANSWER TEMPLATE
 
-        while True :
+Fill in "description" (max 4 Persian words) and "confidence" (0-100) for every item. Do not change "field_name". Do not add or remove items.
+
+{answer_template}
+
+Reply with ONLY the filled-in JSON above, nothing else. The top-level key must be "fields".""",2)
+        
+        # without stream
+        j =json.loads(a)
+        job_registry.registry.append(job_id,str(j['response']) )
+        #with stream
+        """while True :
             try :
                 j=a.__next__()
             except StopIteration:
                 break
             logger.info(str(j))
             job_registry.registry.append(job_id, str(j))
+            """
+            
+            
     except Exception as exc:
         logger.exception("DOCUMENTOR: job %s failed for table %s", job_id, table_name)
         job_registry.registry.fail(job_id, _error_message(exc))
@@ -377,7 +413,7 @@ Return the JSON using the exact output structure defined in the system prompt.""
 
 # The batch job gives up after this many table failures in a row, so one broken
 # table (or a dead LLM gateway) cannot spin through the whole database.
-MAX_CONSECUTIVE_FAILURES = 5
+MAX_CONSECUTIVE_FAILURES = 15
 
 # The LLM gateway is shared with other callers, so the batch pauses before each
 # next table and backs off longer after a failed one.
