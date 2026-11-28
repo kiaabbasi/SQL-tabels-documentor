@@ -244,21 +244,26 @@ A finished (`completed`, `failed` or `stopped`) batch does not block a new one.
 
 ### What the job does
 
-1. `documentor_service.fetch_undocumented_fields` walks the paginated
-   `/api/v1/tables/fields/without-description/` service page by page:
-   `limit=settings.PAGINATIONSIZE` and `offset` advanced by that page size until
-   `has_more_page` is `false` (an empty page also ends the walk). **All pages are
-   collected before any write** — saving descriptions removes rows from that
-   filter, and paging while writing would shift the offsets and skip fields.
-2. It then walks the collected rows one field at a time. For each row its
-   `TableName` is passed to `documentor_service.run_table_context_job` — the
-   same function `start_documentor` uses — wrapped in a normal per-table job.
-   The child job id is stored in the batch log, so the full LLM answer stays
-   available from `GET /jobs/{child_job_id}/`.
+1. `documentor_service.run_all_tables_job` records the work-list size with one
+   `SELECT COUNT(*)` (`table_service.count_fields_without_description_service`),
+   then streams the rows behind `/api/v1/tables/fields/without-description/`
+   through `documentor_service.iter_undocumented_fields`: one page of
+   `settings.PAGINATIONSIZE` rows at a time, fetched inside the loop just before
+   it is needed. Nothing is collected up front, so the job starts documenting
+   immediately and never holds the whole table in memory. Paging uses a
+   **keyset cursor** (the `id` of the last row, `AND id > ?`) rather than
+   `offset`: saving descriptions removes rows from that filter, so an offset
+   would drift and skip fields.
+2. Each row is handled one at a time. Its `TableName` is passed to
+   `documentor_service.run_table_context_job` — the same function
+   `start_documentor` uses — wrapped in a normal per-table job. The child job id
+   is stored in the batch log, so the full LLM answer stays available from
+   `GET /jobs/{child_job_id}/`. The child job returns the field names it asked
+   about, which is what the answer is filtered against.
 3. A completed answer is parsed as
    `{"fields": [{"field_name", "description", ...}]}` (code fences and
-   surrounding text are tolerated), filtered to the fields of that table that
-   were undocumented when the list was collected, and written with
+   surrounding text are tolerated), filtered to the fields the child job
+   requested for that table, and written with
    `description_repository.update_field_descriptions`: one parameterized
    `UPDATE MIS_TableFields SET description = ? WHERE TableName = ? AND
    FieldName = ?` per field. Fields the LLM invented are ignored, and values
@@ -315,7 +320,7 @@ Progress and log of the batch job, read from the in-memory registry.
 | Field | Meaning |
 | --- | --- |
 | `status` | `pending`, `running`, `completed`, `failed` or `stopped` |
-| `total_fields` | Field rows with no description; `0` until the worker has collected them |
+| `total_fields` | Field rows with no description, from one `COUNT(*)` when the worker starts |
 | `done` | Finished field rows, successful **and** failed |
 | `remaining` | `total_fields - done` |
 | `failed` | Finished field rows that failed |

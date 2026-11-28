@@ -10,12 +10,12 @@ router = APIRouter(prefix="/documentor", tags=["Documentor"])
 def start_document_all_job(background_tasks: BackgroundTasks):
     """Start the background job that documents every undocumented field.
 
-    There is only one such job. The work list is the paginated
-    `/tables/fields/without-description/` service; each field passes its table
-    to the same per-table documentor job and the parsed answer is written to
-    `MIS_TableFields`. The state is returned immediately (status `pending`);
-    poll `GET /all/` for progress. Starting again while it is pending or
-    running is refused with 409.
+    There is only one such job. It takes one batch of the paginated
+    `/tables/fields/without-description/` service at a time and passes each table
+    of the batch, one by one, to the same per-table documentor job; the parsed
+    answer is written to `MIS_TableFields`. The state is returned immediately
+    (status `pending`); poll `GET /all/` for progress. Starting again while it is
+    pending or running is refused with 409.
     """
     job_id = documentor_service.start_all_tables_job()
 
@@ -32,12 +32,19 @@ def start_document_all_job(background_tasks: BackgroundTasks):
 
 @router.get("/all/")
 def get_document_all_job():
-    """Progress, stop flag and per-field log of the documentor batch job.
+    """Status, progress and per-table log of the documentor batch job.
 
-    ``current_table`` and ``current_field`` are the field being documented right
-    now, ``done`` counts finished fields (``failed`` of them failed) and ``log``
-    has one entry per finished field with the id of its per-table job, whose
-    full LLM answer is available from `GET /jobs/{job_id}/`.
+    ``status`` is "pending", "running", "completed", "stopped" or "failed"
+    (``error`` says why), with ``started_at`` / ``finished_at`` timestamps.
+    ``batches`` counts the batches taken from the work list so far, and
+    ``batch_size`` / ``batch_position`` locate ``current_table`` (the table
+    being documented right now) inside the current batch. ``tables_done`` counts
+    finished tables (``tables_failed`` of them failed), ``fields_saved`` the
+    descriptions written to `MIS_TableFields` and ``consecutive_errors`` the
+    current failure streak. ``log`` has one entry per finished table: its time,
+    status, the descriptions saved (``saved_fields``), the fields the LLM did not
+    describe (``missing_fields``), the error if it failed and the id of its
+    per-table job, whose full LLM answer is available from `GET /jobs/{job_id}/`.
     """
     job = job_registry.registry.get_batch()
 
@@ -52,7 +59,7 @@ def get_document_all_job():
 
 @router.get("/all/stop/")
 def stop_document_all_job():
-    """Ask the batch job to stop after the field it is currently documenting.
+    """Ask the batch job to stop after the table it is currently documenting.
 
     Idempotent: stopping a finished job returns its current state unchanged.
     """

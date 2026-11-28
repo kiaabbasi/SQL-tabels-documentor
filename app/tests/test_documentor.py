@@ -502,48 +502,70 @@ class DocumentAllStatusTests(unittest.TestCase):
         self.client = TestClient(main.app)
         job_registry.registry.clear()
 
-    def test_reports_progress_current_field_and_log(self):
+    def test_reports_progress_current_table_and_log(self):
         job_id = job_registry.registry.create_batch()
         job_registry.registry.start_batch(job_id)
-        job_registry.registry.set_batch_total(job_id, 3)
-        job_registry.registry.record_batch_field(
-            job_id, "Projects", "Title", job_registry.COMPLETED, "child-1"
+        job_registry.registry.set_batch_progress(job_id, 1, 3)
+        job_registry.registry.record_batch_table(
+            job_id,
+            "Projects",
+            job_registry.COMPLETED,
+            "child-1",
+            saved_fields=["Title", "Code"],
+            missing_fields=["Notes"],
         )
-        job_registry.registry.record_batch_field(
-            job_id, "Users", "Name", job_registry.FAILED, "child-2", "boom"
+        job_registry.registry.record_batch_table(
+            job_id, "Users", job_registry.FAILED, "child-2", error="boom"
         )
-        job_registry.registry.set_batch_current(job_id, "Orders", "Total")
+        job_registry.registry.set_batch_current(job_id, "Orders", 3)
 
         body = self.client.get("/api/v1/documentor/all/").json()
 
         self.assertNotIn("job_id", body)
         self.assertEqual(body["status"], job_registry.RUNNING)
-        self.assertEqual(body["total_fields"], 3)
-        self.assertEqual(body["done"], 2)
-        self.assertEqual(body["failed"], 1)
-        self.assertEqual(body["remaining"], 1)
+        self.assertIsNotNone(body["started_at"])
+        self.assertIsNone(body["finished_at"])
+        self.assertEqual(body["batches"], 1)
+        self.assertEqual(body["batch_size"], 3)
+        self.assertEqual(body["batch_position"], 3)
+        self.assertEqual(body["tables_done"], 2)
+        self.assertEqual(body["tables_failed"], 1)
+        self.assertEqual(body["fields_saved"], 2)
         self.assertEqual(body["current_table"], "Orders")
-        self.assertEqual(body["current_field"], "Total")
         self.assertEqual(body["consecutive_errors"], 1)
+        self.assertTrue(all(entry.pop("time") for entry in body["log"]))
         self.assertEqual(
             body["log"],
             [
                 {
                     "table": "Projects",
-                    "field": "Title",
                     "status": job_registry.COMPLETED,
                     "job_id": "child-1",
+                    "saved_fields": ["Title", "Code"],
+                    "missing_fields": ["Notes"],
                     "error": None,
                 },
                 {
                     "table": "Users",
-                    "field": "Name",
                     "status": job_registry.FAILED,
                     "job_id": "child-2",
+                    "saved_fields": [],
+                    "missing_fields": [],
                     "error": "boom",
                 },
             ],
         )
+
+    def test_a_finished_batch_reports_when_it_ended(self):
+        job_id = job_registry.registry.create_batch()
+        job_registry.registry.start_batch(job_id)
+        job_registry.registry.complete_batch(job_id)
+
+        body = self.client.get("/api/v1/documentor/all/").json()
+
+        self.assertEqual(body["status"], job_registry.COMPLETED)
+        self.assertIsNotNone(body["finished_at"])
+        self.assertIsNone(body["current_table"])
 
     def test_without_a_started_batch_is_404(self):
         response = self.client.get("/api/v1/documentor/all/")
@@ -596,14 +618,61 @@ class DocumentAllStopTests(unittest.TestCase):
         )
 
 
+class FakeFieldsTable:
+    """Stand-in for ``MIS_TableFields``.
+
+    ``undocumented`` is the list behind ``/tables/fields/without-description/``:
+    a saved description removes the field from it, exactly like the real
+    filter, so the next request starts again at the front.
+    """
+
+    def __init__(self, fields, stale=()):
+        self.fields = {table: list(names) for table, names in fields.items()}
+        self.undocumented = [
+            (table, name) for table, names in fields.items() for name in names
+        ]
+        self.stale = set(stale)
+        self.saved = []
+
+    def page(self, limit, offset):
+        rows = [
+            {"id": index, "TableName": table, "FieldName": name}
+            for index, (table, name) in enumerate(self.undocumented, start=1)
+        ]
+        window = rows[offset : offset + limit + 1]
+
+        return {"items": window[:limit], "has_more_page": len(window) > limit}
+
+    def table_fields(self, table_name):
+        # A "stale" table was documented by someone else after the list was read.
+        missing = (
+            set()
+            if table_name in self.stale
+            else {name for table, name in self.undocumented if table == table_name}
+        )
+
+        return [
+            {
+                "FieldName": name,
+                "description": None if name in missing else "موجود",
+            }
+            for name in self.fields.get(table_name, [])
+        ]
+
+    def save(self, table_name, descriptions):
+        self.saved.append((table_name, dict(descriptions)))
+        self.undocumented = [
+            (table, name)
+            for table, name in self.undocumented
+            if not (table == table_name and name in descriptions)
+        ]
+
+        return len(descriptions)
+
+
 class DocumentAllJobTests(unittest.TestCase):
     """app/core/services/documentor_service.py::run_all_tables_job"""
 
-    ROWS = [
-        {"TableName": "Projects", "FieldName": "Title"},
-        {"TableName": "Projects", "FieldName": "Code"},
-        {"TableName": "Users", "FieldName": "Name"},
-    ]
     FIELDS = {"Projects": ["Title", "Code"], "Users": ["Name"]}
 
     def setUp(self):
@@ -615,17 +684,21 @@ class DocumentAllJobTests(unittest.TestCase):
 
     def _run(
         self,
-        rows=None,
+        fields=None,
         answer=None,
         fail_tables=(),
         stop_after=None,
+        page_size=50,
+        stale=(),
+        extra_rows=(),
     ):
-        """Run the batch worker with a fake per-table job.
+        """Run the batch worker with a fake database and a fake per-table job.
 
         ``answer(table)`` builds the LLM text stored in the child job; the
-        default is valid JSON describing every field of that table.
+        default is valid JSON describing every undocumented field of the table.
         """
-        rows = self.ROWS if rows is None else rows
+        database = FakeFieldsTable(self.FIELDS if fields is None else fields, stale)
+        database.undocumented.extend(extra_rows)
         runs = []
 
         def fake_run(table_job_id, table_name):
@@ -643,11 +716,12 @@ class DocumentAllJobTests(unittest.TestCase):
                     {
                         "fields": [
                             {
-                                "field_name": field_name,
-                                "description": f"توضیح {field_name}",
+                                "field_name": name,
+                                "description": f"توضیح {name}",
                                 "confidence": 90,
                             }
-                            for field_name in self.FIELDS[table_name]
+                            for table, name in database.undocumented
+                            if table == table_name
                         ]
                     },
                     ensure_ascii=False,
@@ -660,103 +734,134 @@ class DocumentAllJobTests(unittest.TestCase):
                 job_registry.registry.request_batch_stop(self.job_id)
 
         with patch.object(
-            documentor_service, "fetch_undocumented_fields", return_value=rows
+            documentor_service.settings, "PAGINATIONSIZE", page_size
+        ), patch.object(
+            table_service,
+            "get_fields_without_description_service",
+            side_effect=database.page,
+        ) as service, patch.object(
+            table_service, "get_table_fields_service", side_effect=database.table_fields
+        ), patch.object(
+            table_service, "set_field_descriptions_service", side_effect=database.save
         ), patch.object(
             documentor_service, "run_table_context_job", side_effect=fake_run
-        ), patch.object(
-            documentor_service.table_service,
-            "set_field_descriptions_service",
-            return_value=1,
-        ) as save:
+        ):
             documentor_service.run_all_tables_job(self.job_id)
 
-        return job_registry.registry.get_batch(self.job_id), save, runs
+        offsets = [call.kwargs["offset"] for call in service.call_args_list]
 
-    def test_documents_every_field_and_saves_descriptions(self):
-        job, save, runs = self._run()
+        return job_registry.registry.get_batch(self.job_id), database, runs, offsets
+
+    def test_documents_every_table_once_and_saves_descriptions(self):
+        job, database, runs, _ = self._run()
 
         self.assertEqual(job["status"], job_registry.COMPLETED)
-        self.assertEqual(job["total_fields"], 3)
-        self.assertEqual(job["done"], 3)
-        self.assertEqual(job["failed"], 0)
-        self.assertEqual(job["remaining"], 0)
+        self.assertIsNotNone(job["started_at"])
+        self.assertIsNotNone(job["finished_at"])
+        self.assertEqual(job["batches"], 1)
+        self.assertEqual(job["tables_done"], 2)
+        self.assertEqual(job["tables_failed"], 0)
+        self.assertEqual(job["fields_saved"], 3)
         self.assertIsNone(job["current_table"])
-        self.assertIsNone(job["current_field"])
-        self.assertEqual(
-            [(entry["table"], entry["field"]) for entry in job["log"]],
-            [("Projects", "Title"), ("Projects", "Code"), ("Users", "Name")],
-        )
-        self.assertTrue(
-            all(entry["status"] == job_registry.COMPLETED for entry in job["log"])
-        )
-        # The first Projects answer describes Title and Code, so Code's own row
-        # is not sent to the LLM again.
+        # Projects has two undocumented fields but one answer describes both.
         self.assertEqual(runs, ["Projects", "Users"])
         self.assertEqual(
-            [call.args for call in save.call_args_list],
+            database.saved,
             [
-                (
-                    "Projects",
-                    {"Title": "توضیح Title", "Code": "توضیح Code"},
-                ),
+                ("Projects", {"Title": "توضیح Title", "Code": "توضیح Code"}),
                 ("Users", {"Name": "توضیح Name"}),
             ],
         )
+        self.assertEqual(database.undocumented, [])
+        self.assertEqual(
+            [(entry["table"], entry["status"]) for entry in job["log"]],
+            [
+                ("Projects", job_registry.COMPLETED),
+                ("Users", job_registry.COMPLETED),
+            ],
+        )
+        self.assertEqual(job["log"][0]["saved_fields"], ["Code", "Title"])
+        self.assertEqual(job["log"][0]["missing_fields"], [])
+        self.assertIsNotNone(job["log"][0]["job_id"])
 
-    def test_a_failed_field_does_not_stop_the_next_one(self):
-        rows = [
-            {"TableName": "Projects", "FieldName": "Title"},
-            {"TableName": "Users", "FieldName": "Name"},
-        ]
-        job, save, _ = self._run(rows=rows, fail_tables=("Projects",))
+    def test_takes_batch_after_batch_until_the_list_is_empty(self):
+        fields = {name: ["Field"] for name in ("A", "B", "C", "D", "E")}
+        job, database, runs, offsets = self._run(fields=fields, page_size=2)
 
         self.assertEqual(job["status"], job_registry.COMPLETED)
-        self.assertEqual(job["done"], 2)
-        self.assertEqual(job["failed"], 1)
+        self.assertEqual(job["batches"], 3)
+        self.assertEqual(job["tables_done"], 5)
+        self.assertEqual(runs, ["A", "B", "C", "D", "E"])
+        self.assertEqual(database.undocumented, [])
+        # Documented tables leave the list, so every request starts at the front.
+        self.assertEqual(offsets, [0, 0, 0, 0])
+
+    def test_a_failed_table_does_not_stop_the_next_one_and_is_not_retried(self):
+        job, database, runs, offsets = self._run(
+            fields={"Projects": ["Title"], "Users": ["Name"]},
+            fail_tables=("Projects",),
+            page_size=1,
+        )
+
+        self.assertEqual(job["status"], job_registry.COMPLETED)
+        self.assertEqual(job["tables_done"], 2)
+        self.assertEqual(job["tables_failed"], 1)
         self.assertEqual(job["consecutive_errors"], 0)
         self.assertEqual(job["log"][0]["status"], job_registry.FAILED)
         self.assertEqual(job["log"][0]["error"], "boom Projects")
-        self.assertEqual([call.args[0] for call in save.call_args_list], ["Users"])
+        self.assertEqual(job["log"][0]["saved_fields"], [])
+        # Projects stays in the list, so it is skipped by moving to the next page.
+        self.assertEqual(runs, ["Projects", "Users"])
+        self.assertEqual(offsets, [0, 0, 1, 1])
+        self.assertEqual([table for table, _ in database.saved], ["Users"])
 
     def test_five_consecutive_failures_stop_the_batch(self):
-        rows = [{"TableName": f"T{i}", "FieldName": "Field"} for i in range(7)]
-        fail_tables = {f"T{i}" for i in range(7)}
-        job, save, _ = self._run(rows=rows, fail_tables=fail_tables)
+        names = [f"T{i}" for i in range(7)]
+        job, database, runs, _ = self._run(
+            fields={name: ["Field"] for name in names}, fail_tables=set(names)
+        )
 
         self.assertEqual(job["status"], job_registry.FAILED)
-        self.assertEqual(job["total_fields"], 7)
-        self.assertEqual(job["done"], 5)
-        self.assertEqual(job["failed"], 5)
-        self.assertEqual(job["remaining"], 2)
-        self.assertIn("5 consecutive field failures", job["error"])
+        self.assertEqual(job["tables_done"], 5)
+        self.assertEqual(job["tables_failed"], 5)
+        self.assertIn("5 consecutive table failures", job["error"])
         self.assertIn("boom T4", job["error"])
-        save.assert_not_called()
+        self.assertIsNotNone(job["finished_at"])
+        self.assertEqual(runs, names[:5])
+        self.assertEqual(database.saved, [])
 
-    def test_stop_request_ends_the_batch_after_the_current_field(self):
-        job, _, _ = self._run(stop_after="Projects")
+    def test_a_success_resets_the_failure_streak(self):
+        names = [f"T{i}" for i in range(8)]
+        job, _, _, _ = self._run(
+            fields={name: ["Field"] for name in names},
+            fail_tables={"T0", "T1", "T2", "T3", "T5", "T6", "T7"},
+        )
+
+        self.assertEqual(job["status"], job_registry.COMPLETED)
+        self.assertEqual(job["tables_failed"], 7)
+
+    def test_stop_request_ends_the_batch_after_the_current_table(self):
+        job, _, runs, _ = self._run(stop_after="Projects")
 
         self.assertEqual(job["status"], job_registry.STOPPED)
         self.assertTrue(job["stop_requested"])
-        self.assertEqual(job["done"], 1)
-        self.assertEqual(job["remaining"], 2)
+        self.assertEqual(job["tables_done"], 1)
         self.assertIn("Stopped by request", job["error"])
-        self.assertEqual(
-            [(entry["table"], entry["field"]) for entry in job["log"]],
-            [("Projects", "Title")],
+        self.assertEqual(runs, ["Projects"])
+        self.assertEqual([entry["table"] for entry in job["log"]], ["Projects"])
+
+    def test_an_unparseable_answer_counts_as_a_failed_table(self):
+        job, database, _, _ = self._run(
+            fields={"Projects": ["Title"]}, answer=lambda name: "nope"
         )
 
-    def test_an_unparseable_answer_counts_as_a_failed_field(self):
-        rows = [{"TableName": "Projects", "FieldName": "Title"}]
-        job, save, _ = self._run(rows=rows, answer=lambda name: "nope")
-
-        self.assertEqual(job["done"], 1)
-        self.assertEqual(job["failed"], 1)
+        self.assertEqual(job["tables_done"], 1)
+        self.assertEqual(job["tables_failed"], 1)
         self.assertTrue(job["log"][0]["error"].startswith("ValueError: "))
         self.assertIn("no description", job["log"][0]["error"])
-        save.assert_not_called()
+        self.assertEqual(database.saved, [])
 
-    def test_only_the_requested_fields_are_saved(self):
-        rows = [{"TableName": "Projects", "FieldName": "Title"}]
+    def test_only_the_undocumented_fields_are_saved(self):
         answer = json.dumps(
             {
                 "fields": [
@@ -766,52 +871,85 @@ class DocumentAllJobTests(unittest.TestCase):
             },
             ensure_ascii=False,
         )
-        job, save, _ = self._run(rows=rows, answer=lambda name: answer)
+        job, database, _, _ = self._run(
+            fields={"Projects": ["Title"]}, answer=lambda name: answer
+        )
 
-        save.assert_called_once_with("Projects", {"Title": "درست"})
-        self.assertEqual(job["done"], 1)
+        self.assertEqual(database.saved, [("Projects", {"Title": "درست"})])
+        self.assertEqual(job["fields_saved"], 1)
 
-    def test_a_field_already_saved_in_the_run_is_skipped(self):
-        job, _, runs = self._run()
-
-        self.assertEqual(runs, ["Projects", "Users"])
-        code_entry = job["log"][1]
-        self.assertEqual(code_entry["field"], "Code")
-        self.assertEqual(code_entry["status"], job_registry.COMPLETED)
-        self.assertIsNone(code_entry["job_id"])
-
-    def test_a_field_row_without_names_counts_as_a_failure(self):
-        rows = [{"TableName": None, "FieldName": "Orphan"}]
-        job, _, runs = self._run(rows=rows)
-
-        self.assertEqual(runs, [])
-        self.assertEqual(job["done"], 1)
-        self.assertEqual(job["failed"], 1)
-        self.assertIn("no TableName", job["log"][0]["error"])
-
-    def test_an_empty_work_list_completes_without_running_anything(self):
-        job, _, runs = self._run(rows=[])
+    def test_a_partial_answer_is_logged_and_not_retried_in_the_same_run(self):
+        answer = json.dumps(
+            {"fields": [{"field_name": "Title", "description": "عنوان"}]},
+            ensure_ascii=False,
+        )
+        job, database, runs, _ = self._run(
+            fields={"Projects": ["Title", "Code"]}, answer=lambda name: answer
+        )
 
         self.assertEqual(job["status"], job_registry.COMPLETED)
-        self.assertEqual(job["total_fields"], 0)
-        self.assertEqual(job["done"], 0)
+        self.assertEqual(job["tables_failed"], 0)
+        self.assertEqual(job["log"][0]["saved_fields"], ["Title"])
+        self.assertEqual(job["log"][0]["missing_fields"], ["Code"])
+        self.assertEqual(runs, ["Projects"])
+        self.assertEqual(database.undocumented, [("Projects", "Code")])
+
+    def test_a_table_documented_in_the_meantime_is_skipped_without_the_llm(self):
+        job, database, runs, _ = self._run(
+            fields={"Projects": ["Title"]}, stale=("Projects",)
+        )
+
+        self.assertEqual(job["status"], job_registry.COMPLETED)
+        self.assertEqual(job["tables_done"], 1)
+        self.assertEqual(job["log"][0]["status"], job_registry.COMPLETED)
+        self.assertIsNone(job["log"][0]["job_id"])
         self.assertEqual(runs, [])
+        self.assertEqual(database.saved, [])
+
+    def test_a_field_row_without_a_table_name_is_skipped(self):
+        with self.assertLogs("app", level="WARNING"):
+            job, _, runs, _ = self._run(
+                fields={}, extra_rows=[(None, "Orphan")]
+            )
+
+        self.assertEqual(job["status"], job_registry.COMPLETED)
+        self.assertEqual(job["tables_done"], 0)
+        self.assertEqual(runs, [])
+
+    def test_an_empty_list_completes_without_running_anything(self):
+        job, _, runs, offsets = self._run(fields={})
+
+        self.assertEqual(job["status"], job_registry.COMPLETED)
+        self.assertEqual(job["batches"], 0)
+        self.assertEqual(job["tables_done"], 0)
+        self.assertEqual(runs, [])
+        self.assertEqual(offsets, [0])
         self.sleep.assert_not_called()
 
-    def test_waits_one_second_between_fields(self):
-        self._run()
+    def test_an_error_while_reading_the_list_fails_the_batch(self):
+        with patch.object(
+            table_service,
+            "get_fields_without_description_service",
+            side_effect=RuntimeError("db down"),
+        ), self.assertLogs("app", level="ERROR"):
+            documentor_service.run_all_tables_job(self.job_id)
+
+        job = job_registry.registry.get_batch(self.job_id)
+
+        self.assertEqual(job["status"], job_registry.FAILED)
+        self.assertEqual(job["error"], "RuntimeError: db down")
+
+    def test_waits_one_second_between_tables(self):
+        fields = {name: ["Field"] for name in ("A", "B", "C")}
+        self._run(fields=fields)
 
         self.assertEqual(
             [call.args[0] for call in self.sleep.call_args_list],
-            [documentor_service.FIELD_DELAY_SECONDS] * 2,
+            [documentor_service.TABLE_DELAY_SECONDS] * 2,
         )
 
-    def test_waits_five_seconds_after_a_failed_field(self):
-        rows = [
-            {"TableName": "Projects", "FieldName": "Title"},
-            {"TableName": "Users", "FieldName": "Name"},
-        ]
-        self._run(rows=rows, fail_tables=("Projects",))
+    def test_waits_five_seconds_after_a_failed_table(self):
+        self._run(fail_tables=("Projects",))
 
         self.assertEqual(
             [call.args[0] for call in self.sleep.call_args_list],
@@ -819,61 +957,53 @@ class DocumentAllJobTests(unittest.TestCase):
         )
 
 
-class DocumentAllFetchTests(unittest.TestCase):
-    """app/core/services/documentor_service.py::fetch_undocumented_fields"""
+class DocumentAllHelperTests(unittest.TestCase):
+    """The small helpers behind ``run_all_tables_job``."""
 
-    def test_walks_every_page_with_limit_and_offset(self):
-        pages = {
-            0: {
-                "items": [
-                    {"TableName": "Projects", "FieldName": "Title"},
-                    {"TableName": "Projects", "FieldName": "Code"},
-                ],
-                "has_more_page": True,
-            },
-            2: {
-                "items": [{"TableName": "Users", "FieldName": "Name"}],
-                "has_more_page": False,
-            },
-        }
-
-        def fetch(limit, offset):
-            self.assertEqual(limit, 2)
-            return pages[offset]
-
-        with patch.object(documentor_service.settings, "PAGINATIONSIZE", 2), patch.object(
-            table_service, "get_fields_without_description_service", side_effect=fetch
-        ) as service:
-            fields = documentor_service.fetch_undocumented_fields()
-
-        self.assertEqual(
-            [row["FieldName"] for row in fields], ["Title", "Code", "Name"]
-        )
-        self.assertEqual(
-            [call.kwargs for call in service.call_args_list],
-            [{"limit": 2, "offset": 0}, {"limit": 2, "offset": 2}],
-        )
-
-    def test_stops_on_an_empty_page_even_if_more_is_claimed(self):
-        with patch.object(documentor_service.settings, "PAGINATIONSIZE", 2), patch.object(
-            table_service,
-            "get_fields_without_description_service",
-            return_value={"items": [], "has_more_page": True},
-        ) as service:
-            fields = documentor_service.fetch_undocumented_fields()
-
-        self.assertEqual(fields, [])
-        service.assert_called_once()
-
-    def test_accepts_a_plain_list(self):
-        rows = [{"TableName": "Projects", "FieldName": "Title"}]
+    def test_fetch_batch_passes_limit_and_offset_and_returns_the_flag(self):
+        page = {"items": [{"TableName": "Projects"}], "has_more_page": True}
 
         with patch.object(
-            table_service, "get_fields_without_description_service", return_value=rows
-        ):
-            fields = documentor_service.fetch_undocumented_fields()
+            documentor_service.settings, "PAGINATIONSIZE", 7
+        ), patch.object(
+            table_service, "get_fields_without_description_service", return_value=page
+        ) as service:
+            items, has_more_page = documentor_service._fetch_fields_batch(14)
 
-        self.assertEqual(fields, rows)
+        self.assertEqual(items, [{"TableName": "Projects"}])
+        self.assertTrue(has_more_page)
+        service.assert_called_once_with(limit=7, offset=14)
+
+    def test_fetch_batch_tolerates_a_missing_items_key(self):
+        with patch.object(
+            table_service,
+            "get_fields_without_description_service",
+            return_value={"has_more_page": False},
+        ):
+            items, has_more_page = documentor_service._fetch_fields_batch(0)
+
+        self.assertEqual(items, [])
+        self.assertFalse(has_more_page)
+
+    def test_tables_are_distinct_in_order_and_skip_the_attempted_ones(self):
+        items = [
+            {"TableName": "B", "FieldName": "x"},
+            {"TableName": "A", "FieldName": "x"},
+            {"TableName": "B", "FieldName": "y"},
+            {"TableName": "C", "FieldName": "x"},
+            {"TableName": " ", "FieldName": "z"},
+        ]
+
+        with self.assertLogs("app", level="WARNING"):
+            tables = documentor_service._tables_to_document(items, {"A"})
+
+        self.assertEqual(tables, ["B", "C"])
+
+    def test_the_undocumented_rule_matches_the_without_description_list(self):
+        for value in (None, "", "  ", "null", "NULL", "نامشخص"):
+            self.assertTrue(documentor_service._is_undocumented(value), value)
+
+        self.assertFalse(documentor_service._is_undocumented("شناسه"))
 
 
 class DocumentorErrorTests(unittest.TestCase):

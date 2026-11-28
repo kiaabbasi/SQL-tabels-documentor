@@ -12,17 +12,29 @@ def _fetch_page(
     order_by: str,
     limit: int | None = None,
     offset: int | None = None,
+    after: int | None = None,
 ) -> dict:
     """Select rows of `table` where `column` is empty, with optional limit/offset.
 
     If limit and offset are not set, all rows are returned.
+    ``after`` is a keyset cursor: only rows whose ``order_by`` column is greater
+    than it are returned. A caller that writes while paging has to use it
+    instead of ``offset``, because written rows leave the filter and an offset
+    would then drift over untouched rows.
     Returns {"items": [...], "has_more_page": bool}.
     """
+    where = _EMPTY_DESCRIPTION.format(column)
+
+    if after is not None:
+        where += f" AND {order_by} > ?"
+
     query = f"""
     SELECT * FROM `{settings.MARIADB_DATABASE}`.`{table}`
-    WHERE {_EMPTY_DESCRIPTION.format(column)}
+    WHERE {where}
     ORDER BY {order_by}
     """
+
+    params = () if after is None else (after,)
 
     if limit is not None:
         # Ask for one extra row to know if there is another page.
@@ -33,7 +45,7 @@ def _fetch_page(
         # MariaDB does not allow OFFSET without LIMIT, so use the max value.
         query += f" LIMIT 18446744073709551615 OFFSET {int(offset)}"
 
-    rows = fetch_rows(query)
+    rows = fetch_rows(query, params)
 
     has_more_page = False
     if limit is not None and len(rows) > limit:
@@ -70,12 +82,19 @@ def fetch_field_data_mappings_without_show_value(
 def fetch_fields_without_description(
     limit: int | None = None,
     offset: int | None = None,
+    after_id: int | None = None,
 ) -> dict:
     """Fetch MIS_TableFields rows whose description is empty.
 
+    ``after_id`` continues after the last ``id`` already handled, so a caller
+    that writes descriptions between pages does not skip rows.
     Returns {"items": [...], "has_more_page": bool}.
     """
-    return _fetch_page("MIS_TableFields", "description", "id", limit, offset)
+    return _fetch_page(
+        "MIS_TableFields", "description", "id", limit, offset, after=after_id
+    )
+
+
 
 
 def update_field_descriptions(

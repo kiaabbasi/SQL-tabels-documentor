@@ -67,6 +67,7 @@ def get_fields_without_description_service(*args, **kwargs) -> dict:
     return fetch_fields_without_description(*args, **kwargs)
 
 
+
 def get_field_data_mappings_service(name: str) -> list[dict]:
     return fetch_field_data_mappings(name)
 
