@@ -2,41 +2,52 @@ import mariadb
 
 from app.core.config import settings
 
-_connection_pool = None
+# One pool per distinct connection target. Tables that share the same
+# address/user/password/database share one pool.
+_connection_pools: dict[tuple, object] = {}
 
 
-def get_connection_pool():
-    """Create the MariaDB connection pool lazily."""
-    global _connection_pool
+def get_connection_pool(table: str | None = None):
+    """Create the MariaDB connection pool for one table lazily.
 
-    if _connection_pool is None:
-        if not settings.MARIADB_ADDRESS:
-            raise RuntimeError(
-                "MARIADB_ADDRESS, MARIADB_USERNAME and MARIADB_PASSWORD must be configured."
-            )
+    ``table`` is one of the table names in ``app.core.config.MARIADB_TABLES``.
+    ``None`` uses the default ``MARIADB_*`` settings.
+    """
+    config = settings.mariadb(table)
 
-        host, port = settings.MARIADB_ADDRESS.rsplit(":", 1)
+    if not config.address:
+        raise RuntimeError(
+            "MARIADB_ADDRESS, MARIADB_USERNAME and MARIADB_PASSWORD must be configured."
+        )
 
-        _connection_pool = mariadb.ConnectionPool(
-            pool_name="fastapi_pool",
+    key = (config.address, config.username, config.password, config.database)
+
+    pool = _connection_pools.get(key)
+    if pool is None:
+        host, port = config.address.rsplit(":", 1)
+
+        pool = mariadb.ConnectionPool(
+            pool_name=f"fastapi_pool_{len(_connection_pools)}",
             pool_size=5,
             host=host,
             port=int(port),
-            user=settings.MARIADB_USERNAME,
-            password=settings.MARIADB_PASSWORD,
-            database=settings.MARIADB_DATABASE,
+            user=config.username,
+            password=config.password,
+            database=config.database,
         )
+        _connection_pools[key] = pool
 
-    return _connection_pool
+    return pool
 
 
-def execute(query: str, params: tuple = ()) -> int:
+def execute(query: str, params: tuple = (), table: str | None = None) -> int:
     """Run a write statement on a pooled connection and return its row count.
 
     The connection is committed on success and rolled back on error, so a
     failed write never leaves a half-open transaction in the pool.
+    ``table`` selects the table connection settings (``None`` = default).
     """
-    connection = get_connection_pool().get_connection()
+    connection = get_connection_pool(table).get_connection()
     try:
         cursor = connection.cursor()
         try:
@@ -55,9 +66,12 @@ def execute(query: str, params: tuple = ()) -> int:
     return rowcount
 
 
-def fetch_rows(query: str, params: tuple = ()) -> list[dict]:
-    """Run a query on a pooled connection and map the rows to dicts."""
-    connection = get_connection_pool().get_connection()
+def fetch_rows(query: str, params: tuple = (), table: str | None = None) -> list[dict]:
+    """Run a query on a pooled connection and map the rows to dicts.
+
+    ``table`` selects the table connection settings (``None`` = default).
+    """
+    connection = get_connection_pool(table).get_connection()
     try:
         cursor = connection.cursor()
         try:

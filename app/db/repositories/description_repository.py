@@ -28,8 +28,10 @@ def _fetch_page(
     if after is not None:
         where += f" AND {order_by} > ?"
 
+    database = settings.mariadb(table).database
+
     query = f"""
-    SELECT * FROM `{settings.MARIADB_DATABASE}`.`{table}`
+    SELECT * FROM `{database}`.`{table}`
     WHERE {where}
     ORDER BY {order_by}
     """
@@ -45,7 +47,7 @@ def _fetch_page(
         # MariaDB does not allow OFFSET without LIMIT, so use the max value.
         query += f" LIMIT 18446744073709551615 OFFSET {int(offset)}"
 
-    rows = fetch_rows(query, params)
+    rows = fetch_rows(query, params, table=table)
 
     has_more_page = False
     if limit is not None and len(rows) > limit:
@@ -106,14 +108,18 @@ def update_field_descriptions(
     One ``UPDATE`` per field, keyed by table and field name so only the intended
     row changes. Returns the number of rows updated.
     """
+    database = settings.mariadb("MIS_TableFields").database
+
     query = (
-        f"UPDATE `{settings.MARIADB_DATABASE}`.`MIS_TableFields`"
+        f"UPDATE `{database}`.`MIS_TableFields`"
         " SET description = ? WHERE TableName = ? AND FieldName = ?"
     )
 
     updated = 0
 
     for field_name, description in descriptions.items():
-        updated += execute(query, (description, table_name, field_name))
+        updated += execute(
+            query, (description, table_name, field_name), table="MIS_TableFields"
+        )
 
     return updated

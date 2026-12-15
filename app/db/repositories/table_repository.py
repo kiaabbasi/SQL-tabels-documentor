@@ -72,11 +72,13 @@ def fetch_table_fields(table_name: str) -> list[dict]:
     The database name is qualified explicitly so the query works no matter
     which schema the pooled connection is using.
     """
+    database = settings.mariadb("MIS_TableFields").database
+
     query = f"""
-    SELECT * FROM `{settings.MARIADB_DATABASE}`.`MIS_TableFields`
+    SELECT * FROM `{database}`.`MIS_TableFields`
     WHERE TableName = ?
-    """    
-    return fetch_rows(query, (table_name,))
+    """
+    return fetch_rows(query, (table_name,), table="MIS_TableFields")
 
 
 
@@ -84,12 +86,14 @@ def fetch_table_fields(table_name: str) -> list[dict]:
 
 def fetch_table_field(table_name: str, field_name: str) -> dict | None:
     """Fetch one MIS_TableFields row of a table (None when it does not exist)."""
+    database = settings.mariadb("MIS_TableFields").database
+
     query = f"""
-    SELECT * FROM `{settings.MARIADB_DATABASE}`.`MIS_TableFields`
+    SELECT * FROM `{database}`.`MIS_TableFields`
     WHERE TableName = ? AND FieldName = ?
     """
 
-    rows = fetch_rows(query, (table_name, field_name))
+    rows = fetch_rows(query, (table_name, field_name), table="MIS_TableFields")
 
     return rows[0] if rows else None
 
@@ -97,11 +101,13 @@ def fetch_table_field(table_name: str, field_name: str) -> dict | None:
 
 def fetch_field_data_mappings(table_name: str) -> list[dict]:
     """Fetch every FieldDataMappings row of a table from MariaDB."""
+    database = settings.mariadb("FieldDataMappings").database
+
     query = f"""
-    SELECT * FROM `{settings.MARIADB_DATABASE}`.`FieldDataMappings`
+    SELECT * FROM `{database}`.`FieldDataMappings`
     WHERE TableName = ?
-    """    
-    return fetch_rows(query, (table_name,))
+    """
+    return fetch_rows(query, (table_name,), table="FieldDataMappings")
 
 
 
@@ -109,11 +115,13 @@ def fetch_field_data_mappings(table_name: str) -> list[dict]:
 
 def fetch_table_information(table_name: str) -> dict | None:
     """Fetch the MIS_Tables row of a table from MariaDB (None when missing)."""
+    database = settings.mariadb("MIS_Tables").database
+
     query = f"""
-    SELECT * FROM `{settings.MARIADB_DATABASE}`.`MIS_Tables`
+    SELECT * FROM `{database}`.`MIS_Tables`
     WHERE name = ?
     """
 
-    rows = fetch_rows(query, (table_name,))
+    rows = fetch_rows(query, (table_name,), table="MIS_Tables")
 
     return rows[0] if rows else None

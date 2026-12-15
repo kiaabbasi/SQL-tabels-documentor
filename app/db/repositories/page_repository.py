@@ -54,9 +54,11 @@ def fetch_pages_content(page_names: list[str]) -> list[dict]:
 
     placeholders = ", ".join("?" for _ in page_names)
 
+    database = settings.mariadb("PageContent").database
+
     query = f"""
-    SELECT * FROM `{settings.MARIADB_DATABASE}`.`PageContent`
+    SELECT * FROM `{database}`.`PageContent`
     WHERE name IN ({placeholders})
     """
 
-    return fetch_rows(query, tuple(page_names))
+    return fetch_rows(query, tuple(page_names), table="PageContent")

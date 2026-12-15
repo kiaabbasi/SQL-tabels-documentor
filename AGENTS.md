@@ -46,12 +46,13 @@ database access.
 | `MARIADB_ADDRESS` | `host:port` (split on the last `:`) |
 | `MARIADB_USERNAME`, `MARIADB_PASSWORD` | MariaDB credentials |
 | `MARIADB_DATABASE` | Schema name, default `myDataBase` |
+| `<TABLE>_ADDRESS`, `_USERNAME`, `_PASSWORD`, `_DATABASE` | Per-table override; `<TABLE>` is `MIS_TABLES`, `MIS_TABLE_FIELDS`, `FIELD_DATA_MAPPINGS` or `PAGE_CONTENT`. Empty or missing values fall back to the `MARIADB_*` values above. |
 | `AI_X_API_KEY` | API key for the internal LLM gateway (`app/utils/ai_client.py`), sent as the `X-API-Key` header |
 | `DEBUG` | Enables DEBUG logging, default `True` |
 | `PAGINATIONSIZE` | Page size for every paginated endpoint, default `50` |
 | `ROOT_PATH` | Read in `main.py`, currently only logged/available as a constant |
 
-Never commit `app/.env`; it is already in `.gitignore`.
+`app/.env` is tracked by git, so only put real settings there, not local-only secrets.
 
 ## Architecture — keep this layering
 
@@ -97,19 +98,23 @@ Return `record["x"]._properties` / `dict(node)` when the endpoint should emit a
 flat JSON object. An empty result is the signal for "does not exist" (→ 404 at
 the endpoint layer).
 
-**MariaDB** (`app/db/mariadb.py`): reads go through `fetch_rows(query, params)`,
-which borrows from a pool (`pool_size=5`), maps rows to `dict` via
-`cursor.description`, and closes the connection. Write statements go through
-`execute(query, params)` on the same pool; it commits, rolls back on error and
-returns the row count. Parameter style is the driver's `?`, and the schema is
+**MariaDB** (`app/db/mariadb.py`): reads go through
+`fetch_rows(query, params, table="MIS_Tables")`, which borrows from the pool for
+that table (`pool_size=5`), maps rows to `dict` via `cursor.description`, and
+closes the connection. Write statements go through
+`execute(query, params, table="MIS_TableFields")`; it commits, rolls back on
+error and returns the row count. The table name selects the connection settings
+(`settings.mariadb(table)`); tables with the same address/user/password/database
+share one lazy pool. Parameter style is the driver's `?`, and the schema is
 qualified explicitly so pooled connections on another default schema still work:
 
 ```python
-query = f"SELECT * FROM `{settings.MARIADB_DATABASE}`.`MIS_Tables` WHERE name = ?"
-return fetch_rows(query, (table_name,))
+database = settings.mariadb("MIS_Tables").database
+query = f"SELECT * FROM `{database}`.`MIS_Tables` WHERE name = ?"
+return fetch_rows(query, (table_name,), table="MIS_Tables")
 ```
 
-Do not add a second pool or a per-request connection.
+Do not add a per-request connection.
 
 **MariaDB result shapes:** `fetch_rows` returns `list[dict]` of raw column values
 (dates come back as `datetime`/`date`, `Decimal` for numeric columns). Endpoints
