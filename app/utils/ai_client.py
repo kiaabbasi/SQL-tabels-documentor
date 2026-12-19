@@ -79,7 +79,19 @@ def query_llm_unified(
 
         response.raise_for_status()
 
-        return response.text.strip()
+        raw = response.text.strip()
+
+        # The endpoint wraps the model answer in an envelope:
+        # {"response": "...", "model": "..."}. Return the inner text only.
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError:
+            return raw
+
+        if isinstance(payload, dict) and isinstance(payload.get("response"), str):
+            return payload["response"].strip()
+
+        return raw
 
     except httpx.HTTPStatusError:
         logger.exception("LLM unified HTTP error")

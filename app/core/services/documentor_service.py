@@ -499,6 +499,11 @@ def _save_table_descriptions(
     }
 
     if not descriptions:
+        logger.error(
+            "DOCUMENTOR: no descriptions parsed for table %s; raw LLM answer: %r",
+            table_name,
+            result,
+        )
         raise ValueError(
             "the LLM answer contained no description for the requested fields"
         )
