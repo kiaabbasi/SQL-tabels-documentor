@@ -390,9 +390,11 @@ Fill in "description" (max 4 Persian words) and "confidence" (0-100) for every i
 
 Reply with ONLY the filled-in JSON above, nothing else. The top-level key must be "fields".""",2)
         
-        # without stream
-        j =json.loads(a)
-        job_registry.registry.append(job_id,str(j['response']) )
+        # Validate the answer, but keep the raw text: the batch parser handles it.
+        if a:
+            json.loads(a)
+
+        job_registry.registry.append(job_id, a or "")
         #with stream
         """while True :
             try :

@@ -98,7 +98,6 @@ def fetch_fields_without_description(
 
 
 
-
 def update_field_descriptions(
     table_name: str,
     descriptions: dict[str, str],

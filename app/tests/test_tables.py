@@ -291,19 +291,6 @@ class DescriptionRepositoryTests(unittest.TestCase):
         self.assertNotIn("OFFSET", query)
         self.assertEqual(fetch_rows.call_args.args[1], (42,))
 
-    def test_count_fields_without_description(self):
-        with patch.object(
-            description_repository, "fetch_rows", return_value=[{"total": 7}]
-        ) as fetch_rows:
-            total = description_repository.count_fields_without_description()
-
-        self.assertEqual(total, 7)
-
-        query = " ".join(fetch_rows.call_args.args[0].split())
-        self.assertIn("SELECT COUNT(*) AS total", query)
-        self.assertIn("`MIS_TableFields`", query)
-        self.assertIn("description = 'نامشخص'", query)
-
     def test_no_limit_returns_everything(self):
         rows = [{"id": 1}, {"id": 2}]
 

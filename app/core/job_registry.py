@@ -297,11 +297,13 @@ class JobRegistry:
             if job is None or job.get("kind") == "batch":
                 return None
 
+            result = "".join(job["chunks"])
+
             return {
                 "job_id": job["job_id"],
                 "table": job["table"],
                 "status": job["status"],
-                "result": "".join(job["chunks"]) or None,
+                "result": result if job["chunks"] else None,
                 "error": job["error"],
             }
 

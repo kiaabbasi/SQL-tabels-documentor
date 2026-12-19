@@ -43,13 +43,15 @@ class QueryLlmStreamTests(unittest.TestCase):
         )
         response.raise_for_status.assert_called_once_with()
 
-    def test_defaults_server_id_to_one(self):
+    def test_defaults_server_id_to_llm_server_id(self):
         stream, _ = self._stream(["data: [DONE]"])
 
         with patch.object(ai_client.httpx, "stream", return_value=stream) as request:
             list(ai_client.query_llm_stream("be brief", "hi"))
 
-        self.assertEqual(request.call_args.kwargs["json"]["server_id"], 1)
+        self.assertEqual(
+            request.call_args.kwargs["json"]["server_id"], ai_client.LLM_SERVER_ID
+        )
 
     def test_accepts_other_payload_keys_and_plain_lines(self):
         stream, _ = self._stream(

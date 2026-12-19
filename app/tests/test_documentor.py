@@ -207,15 +207,14 @@ class DocumentorJobStatusTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 307)
 
-
 class DocumentorJobTests(unittest.TestCase):
-    """app/core/services/documentor_service.py::run_table_context_job"""
+    """Tests for documentor_service.run_table_context_job."""
 
     def setUp(self):
         job_registry.registry.clear()
         self.job_id = job_registry.registry.create("Projects")
 
-    def _run(self, stream):
+    def _run(self, response):
         with patch.object(
             table_service,
             "get_table_fields_service",
@@ -224,63 +223,78 @@ class DocumentorJobTests(unittest.TestCase):
                 {"FieldName": "Title", "description": "موجود"},
             ],
         ), patch.object(
-            documentor_service, "build_table_context", return_value="Table: Projects"
+            documentor_service,
+            "build_table_context",
+            return_value="Table: Projects",
         ), patch.object(
-            documentor_service.ai_client, "query_llm_stream", side_effect=stream
+            documentor_service.ai_client,
+            "query_llm_unified",
+            return_value=response,
         ):
-            documentor_service.run_table_context_job(self.job_id, "Projects")
+            documentor_service.run_table_context_job(
+                self.job_id,
+                "Projects",
+            )
 
         return job_registry.registry.get(self.job_id)
 
-    def test_streams_only_undocumented_fields_and_completes(self):
+    def test_only_undocumented_fields_are_sent_and_job_completes(self):
         prompts = []
 
-        def stream(system_prompt, query, server_id):
+        def unified(system_prompt, query, server_id):
             prompts.append((system_prompt, query, server_id))
-            yield "{\"fields\": "
-            yield "[]}"
+            return '{"fields": []}'
 
-        job = self._run(stream)
+        with patch.object(
+            table_service,
+            "get_table_fields_service",
+            return_value=[
+                {"FieldName": "Code", "description": None},
+                {"FieldName": "Title", "description": "موجود"},
+            ],
+        ), patch.object(
+            documentor_service,
+            "build_table_context",
+            return_value="Table: Projects",
+        ), patch.object(
+            documentor_service.ai_client,
+            "query_llm_unified",
+            side_effect=unified,
+        ):
+            documentor_service.run_table_context_job(
+                self.job_id,
+                "Projects",
+            )
+
+        job = job_registry.registry.get(self.job_id)
 
         self.assertEqual(job["status"], job_registry.COMPLETED)
         self.assertEqual(job["result"], '{"fields": []}')
         self.assertIsNone(job["error"])
 
         system_prompt, query, server_id = prompts[0]
+
         self.assertIn("Persian", system_prompt)
-        self.assertIn("['Code']", query)
+        self.assertIn("1. Code", query)
         self.assertIn("Table: Projects", query)
         self.assertNotIn("Title", query)
-        self.assertEqual(server_id, 1)
-
-    def test_status_is_running_while_the_stream_is_open(self):
-        seen = []
-
-        def stream(system_prompt, query, server_id):
-            yield "first"
-            seen.append(job_registry.registry.get(self.job_id)["status"])
-            yield "second"
-
-        self._run(stream)
-
-        self.assertEqual(seen, [job_registry.RUNNING])
-
-    def test_failure_is_recorded_instead_of_raised(self):
-        def stream(system_prompt, query, server_id):
-            raise ValueError("AI_X_API_KEY is not set in app/.env")
-            yield  # pragma: no cover - keeps this a generator
-
+        self.assertEqual(server_id, documentor_service.ai_client.LLM_SERVER_ID)
+        
+    def test_invalid_json_response_marks_job_as_failed(self):
         with self.assertLogs("app", level="ERROR"):
-            job = self._run(stream)
+            job = self._run("nope")
 
         self.assertEqual(job["status"], job_registry.FAILED)
-        self.assertEqual(
-            job["error"],
-            "ValueError: AI_X_API_KEY is not set in app/.env",
-        )
-        self.assertIsNone(job["result"])
+        self.assertIn("JSONDecodeError", job["error"])
+    
+    def test_empty_response_is_handled(self):
+        job = self._run("")
 
-
+        self.assertEqual(job["status"], job_registry.COMPLETED)
+        self.assertEqual(job["result"], "")
+        self.assertIsNone(job["error"])
+        
+        
 class DocumentorServiceTests(unittest.TestCase):
     """app/core/services/documentor_service.py"""
 
@@ -815,19 +829,20 @@ class DocumentAllJobTests(unittest.TestCase):
         self.assertEqual(offsets, [0, 0, 1, 1])
         self.assertEqual([table for table, _ in database.saved], ["Users"])
 
-    def test_five_consecutive_failures_stop_the_batch(self):
-        names = [f"T{i}" for i in range(7)]
+    def test_max_consecutive_failures_stop_the_batch(self):
+        limit = documentor_service.MAX_CONSECUTIVE_FAILURES
+        names = [f"T{i}" for i in range(limit + 2)]
         job, database, runs, _ = self._run(
             fields={name: ["Field"] for name in names}, fail_tables=set(names)
         )
 
         self.assertEqual(job["status"], job_registry.FAILED)
-        self.assertEqual(job["tables_done"], 5)
-        self.assertEqual(job["tables_failed"], 5)
-        self.assertIn("5 consecutive table failures", job["error"])
-        self.assertIn("boom T4", job["error"])
+        self.assertEqual(job["tables_done"], limit)
+        self.assertEqual(job["tables_failed"], limit)
+        self.assertIn(f"{limit} consecutive table failures", job["error"])
+        self.assertIn(f"boom T{limit - 1}", job["error"])
         self.assertIsNotNone(job["finished_at"])
-        self.assertEqual(runs, names[:5])
+        self.assertEqual(runs, names[:limit])
         self.assertEqual(database.saved, [])
 
     def test_a_success_resets_the_failure_streak(self):
@@ -1015,9 +1030,8 @@ class DocumentorErrorTests(unittest.TestCase):
     def test_connect_error_is_reported_with_its_qualified_type(self):
         job_id = job_registry.registry.create("aa")
 
-        def stream(system_prompt, query, server_id):
+        def unified(system_prompt, query, server_id):
             raise httpx.ConnectError("[Errno -2] Name or service not known")
-            yield  # pragma: no cover - keeps this a generator
 
         with patch.object(
             documentor_service.table_service,
@@ -1026,7 +1040,7 @@ class DocumentorErrorTests(unittest.TestCase):
         ), patch.object(
             documentor_service, "build_table_context", return_value="Table: aa"
         ), patch.object(
-            documentor_service.ai_client, "query_llm_stream", side_effect=stream
+            documentor_service.ai_client, "query_llm_unified", side_effect=unified
         ):
             with self.assertLogs("app", level="ERROR"):
                 documentor_service.run_table_context_job(job_id, "aa")
